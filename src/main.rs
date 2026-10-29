@@ -5,7 +5,7 @@ mod utils;
 
 use utils::{verify_virtual_drivers, prompt_user};
 use audio_engine::AudioEngine;
-use effects::{GainEffect, DcOffsetRemover, LimiterEffect, LowPassFilter, HighPassFilter, DelayEffect, VarispeedEffect};
+use effects::{GainEffect, DcOffsetRemover, LimiterEffect, LowPassFilter, HighPassFilter, DelayEffect, VarispeedEffect, DistortionEffect, RingModulator, BitcrusherEffect, TremoloEffect};
 use std::io::{self, Write};
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -33,14 +33,19 @@ fn print_help() {
     println!("  master <0.0 - 2.0>                - Set master output volume (CABLE Input)");
     println!("  monitor <0.0 - 2.0>               - Set monitor output volume");
     println!("  ----------------- Effects Commands -----------------");
+    println!("  fx <slot 0-4> list                - List active effects in a slot");
     println!("  fx <slot 0-4> clear               - Remove all effects from a channel");
-    println!("  fx <slot 0-4> add gain <val>      - Add gain (0.0 - 4.0)");
+    println!("  fx <slot 0-4> remove <fx_idx>     - Remove a specific effect by its index");println!("  fx <slot 0-4> add gain <val>      - Add gain (0.0 - 4.0)");
     println!("  fx <slot 0-4> add limiter <val>   - Add limiter threshold (0.1 - 1.0)");
     println!("  fx <slot 0-4> add lowpass <val>   - Add low-pass filter (0.01 - 1.0)");
     println!("  fx <slot 0-4> add highpass <val>  - Add high-pass filter (0.0 - 0.99)");
     println!("  fx <slot 0-4> add dc              - Add DC offset remover");
     println!("  fx <slot 0-4> add delay <ms> <fb> <mix> - Add delay (ms, feedback 0-0.95, mix 0-1)");
     println!("  fx <slot 0-4> add varispeed <ms> - Vary speed of slot (0.5 - 2.0)");
+    println!("  fx <slot 0-4> add ringmod <freq>  - Add ring modulator (robot voice, e.g. 30-100Hz)");
+    println!("  fx <slot 0-4> add bitcrusher <bits> <downsample> - Add bitcrusher (bits 2-24, downsample 1+)");
+    println!("  fx <slot 0-4> add tremolo <rate> <depth> - Add tremolo (rate Hz, depth 0.0-1.0)");
+    println!("  fx <slot 0-4> add distortion <drive> - Add distortion / overdrive (1.0 - 20.0)");
     println!("  ----------------------------------------------------");
     println!("  exit / quit                       - Shutdown app cleanly\n");
 }
@@ -279,9 +284,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "fx" => {
-                // Syntax: fx <slot_idx> <clear | add> [effect_name] [args...]
+                // Syntax: fx <slot_idx> <list | clear | remove | add> [params...]
                 if parts.len() < 3 {
-                    println!("Usage: fx <slot 0-4> <clear|add> [effect_type] [args]");
+                    println!("Usage: fx <slot 0-4> <list|clear|remove|add> [params]");
                     continue;
                 }
 
@@ -298,9 +303,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let action = parts[2].to_lowercase();
                 let strip = &engine.channels[slot_idx].strip;
 
-                if action == "clear" {
+                if action == "list" {
+                    let fx_list = strip.get_effect_names();
+                    if fx_list.is_empty() {
+                        println!("📭 Slot [{}] has no active effects.", slot_idx);
+                    } else {
+                        println!("✨ Active Effects in Slot [{}]:", slot_idx);
+                        for effect_name in fx_list {
+                            println!("  {}", effect_name);
+                        }
+                    }
+                } else if action == "clear" {
                     strip.clear_effects();
                     println!("🧹 Cleared all effects from Slot [{}]", slot_idx);
+                } else if action == "remove" {
+                    if parts.len() < 4 {
+                        println!("Usage: fx <slot> remove <effect_index>");
+                        continue;
+                    }
+                    let fx_idx = match parts[3].parse::<usize>() {
+                        Ok(i) => i,
+                        Err(_) => { println!("Invalid effect index."); continue; }
+                    };
+
+                    if strip.remove_effect(fx_idx) {
+                        println!("🗑️ Removed effect at index [{}] from Slot [{}]", fx_idx, slot_idx);
+                    } else {
+                        println!("❌ Effect index [{}] out of range for Slot [{}]", fx_idx, slot_idx);
+                    }
                 } else if action == "add" {
                     if parts.len() < 4 {
                         println!("Usage: fx <slot> add <gain|limiter|lowpass|highpass|dc|delay> [params]");
@@ -344,6 +374,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let val = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.2);
                             strip.add_effect(VarispeedEffect::new(val));
                             println!("➕ Added VarispeedEffect (speed: {:.2}) to Slot [{}]", val, slot_idx);
+                        }
+                        "ringmod" => {
+                            let freq = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(40.0);
+                            strip.add_effect(RingModulator::new(freq));
+                            println!("➕ Added RingModulator (freq: {:.1}Hz) to Slot [{}]", freq, slot_idx);
+                        }
+                        "distortion" => {
+                            let drive = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(5.0);
+                            strip.add_effect(DistortionEffect::new(drive));
+                            println!("➕ Added DistortionEffect (drive: {:.1}) to Slot [{}]", drive, slot_idx);
+                        }
+                        "bitcrusher" => {
+                            let bits = parts.get(4).and_then(|v| v.parse::<u32>().ok()).unwrap_or(8);
+                            let downsample = parts.get(5).and_then(|v| v.parse::<usize>().ok()).unwrap_or(2);
+                            strip.add_effect(BitcrusherEffect::new(bits, downsample));
+                            println!("➕ Added BitcrusherEffect (bits: {}, downsample: {}) to Slot [{}]", bits, downsample, slot_idx);
+                        }
+                        "tremolo" => {
+                            let rate = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(4.0);
+                            let depth = parts.get(5).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.7);
+                            strip.add_effect(TremoloEffect::new(rate, depth));
+                            println!("➕ Added TremoloEffect (rate: {:.1}Hz, depth: {:.2}) to Slot [{}]", rate, depth, slot_idx);
                         }
                         _ => {
                             println!("Unknown effect type: '{}'. Available: gain, limiter, lowpass, highpass, dc, delay", effect_type);

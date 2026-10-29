@@ -2,6 +2,7 @@
 pub trait AudioEffect: Send + Sync {
     fn process(&mut self, sample: f32) -> f32;
     fn reset(&mut self);
+    fn name(&self) -> &'static str;
 }
 
 /// A standard Gain/Trim effect with safety clamping.
@@ -24,6 +25,8 @@ impl AudioEffect for GainEffect {
     }
 
     fn reset(&mut self) {}
+
+    fn name(&self) -> &'static str { "Gain" }
 }
 
 pub struct LimiterEffect {
@@ -32,7 +35,9 @@ pub struct LimiterEffect {
 
 impl LimiterEffect {
     pub fn new(threshold: f32) -> Self {
-        Self { threshold: threshold.clamp(0.1, 1.0) }
+        Self {
+            threshold: threshold.clamp(0.1, 1.0),
+        }
     }
 }
 
@@ -40,7 +45,10 @@ impl AudioEffect for LimiterEffect {
     fn process(&mut self, sample: f32) -> f32 {
         sample.clamp(-self.threshold, self.threshold)
     }
+
     fn reset(&mut self) {}
+
+    fn name(&self) -> &'static str { "Limiter" }
 }
 
 pub struct LowPassFilter {
@@ -60,7 +68,6 @@ impl LowPassFilter {
 
 impl AudioEffect for LowPassFilter {
     fn process(&mut self, sample: f32) -> f32 {
-        // Simple exponential smoothing formula
         let output = self.prev_sample + self.alpha * (sample - self.prev_sample);
         self.prev_sample = output;
         output
@@ -69,6 +76,8 @@ impl AudioEffect for LowPassFilter {
     fn reset(&mut self) {
         self.prev_sample = 0.0;
     }
+
+    fn name(&self) -> &'static str { "Low Pass Filter" }
 }
 
 pub struct HighPassFilter {
@@ -100,6 +109,8 @@ impl AudioEffect for HighPassFilter {
         self.prev_input = 0.0;
         self.prev_output = 0.0;
     }
+
+    fn name(&self) -> &'static str { "High Pass Filter" }
 }
 
 pub struct DcOffsetRemover {
@@ -116,9 +127,14 @@ impl DcOffsetRemover {
     }
 }
 
+impl Default for DcOffsetRemover {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AudioEffect for DcOffsetRemover {
     fn process(&mut self, sample: f32) -> f32 {
-        // Standard DC blocking filter formula (R = 0.995)
         let output = sample - self.prev_sample + 0.995 * self.prev_output;
         self.prev_sample = sample;
         self.prev_output = output;
@@ -129,28 +145,35 @@ impl AudioEffect for DcOffsetRemover {
         self.prev_sample = 0.0;
         self.prev_output = 0.0;
     }
+
+    fn name(&self) -> &'static str { "DC Offset" }
 }
 
 pub struct TremoloEffect {
-    rate: f32, // Speed of the wobble
+    rate: f32, // Speed of the wobble (Hz)
     depth: f32, // Intensity (0.0 to 1.0)
     phase: f32,
+    sample_rate: f32,
 }
 
 impl TremoloEffect {
     pub fn new(rate: f32, depth: f32) -> Self {
+        Self::with_sample_rate(rate, depth, 44100.0)
+    }
+
+    pub fn with_sample_rate(rate: f32, depth: f32, sample_rate: f32) -> Self {
         Self {
             rate,
             depth: depth.clamp(0.0, 1.0),
             phase: 0.0,
+            sample_rate: sample_rate.max(1.0),
         }
     }
 }
 
 impl AudioEffect for TremoloEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        // Assuming ~44100Hz sample rate for simple phase increment estimation
-        self.phase += (2.0 * std::f32::consts::PI * self.rate) / 44100.0;
+        self.phase += (2.0 * std::f32::consts::PI * self.rate) / self.sample_rate;
         if self.phase > 2.0 * std::f32::consts::PI {
             self.phase -= 2.0 * std::f32::consts::PI;
         }
@@ -162,6 +185,8 @@ impl AudioEffect for TremoloEffect {
     fn reset(&mut self) {
         self.phase = 0.0;
     }
+
+    fn name(&self) -> &'static str { "Tremolo" }
 }
 
 pub struct DelayEffect {
@@ -169,15 +194,16 @@ pub struct DelayEffect {
     write_index: usize,
     delay_samples: usize,
     feedback: f32,
-    mix: f32, // Wet/Dry mix (0.0 = dry only, 1.0 = wet only)
+    mix: f32,
 }
 
 impl DelayEffect {
-    /// delay_ms: duration of the echo in milliseconds (assuming ~44100Hz sample rate)
-    /// feedback: amount of echo repeating (0.0 to < 1.0)
-    /// mix: balance between original audio and echo (0.0 to 1.0)
     pub fn new(delay_ms: f32, feedback: f32, mix: f32) -> Self {
-        let sample_rate = 44100.0;
+        Self::with_sample_rate(delay_ms, feedback, mix, 44100.0)
+    }
+
+    pub fn with_sample_rate(delay_ms: f32, feedback: f32, mix: f32, sample_rate: f32) -> Self {
+        let sample_rate = sample_rate.max(1.0);
         let delay_samples = ((delay_ms / 1000.0) * sample_rate) as usize;
         let max_samples = delay_samples.max(1);
 
@@ -185,7 +211,7 @@ impl DelayEffect {
             buffer: vec![0.0; max_samples],
             write_index: 0,
             delay_samples: max_samples,
-            feedback: feedback.clamp(0.0, 0.95), // Safety check to prevent infinite feedback explosion
+            feedback: feedback.clamp(0.0, 0.95),
             mix: mix.clamp(0.0, 1.0),
         }
     }
@@ -193,17 +219,15 @@ impl DelayEffect {
 
 impl AudioEffect for DelayEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        let read_index = (self.write_index + self.buffer.len() - self.delay_samples) % self.buffer.len();
+        let len = self.buffer.len();
+        let read_index = (self.write_index + len - self.delay_samples) % len;
         let delayed_sample = self.buffer[read_index];
 
-        // Mix input sample with the delayed echo plus feedback
         let output = sample + delayed_sample * self.feedback;
         
-        // Write back into the delay line
-        self.buffer[self.write_index] = sample + delayed_sample * self.feedback;
-        self.write_index = (self.write_index + 1) % self.buffer.len();
+        self.buffer[self.write_index] = output;
+        self.write_index = (self.write_index + 1) % len;
 
-        // Dry/Wet blend
         sample * (1.0 - self.mix) + output * self.mix
     }
 
@@ -211,11 +235,13 @@ impl AudioEffect for DelayEffect {
         self.buffer.fill(0.0);
         self.write_index = 0;
     }
+
+    fn name(&self) -> &'static str { "Delay" }
 }
 
 pub struct BitcrusherEffect {
-    bit_depth: u32, // e.g., 4 to 16 bits
-    downsample_factor: usize, // e.g., 1 (none) to 8 (heavy crunch)
+    bit_depth: u32,
+    downsample_factor: usize,
     counter: usize,
     held_sample: f32,
     step_size: f32,
@@ -237,9 +263,7 @@ impl BitcrusherEffect {
 
 impl AudioEffect for BitcrusherEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        // 1. Sample-rate reduction (Sample and Hold)
         if self.counter == 0 {
-            // 2. Bit-depth reduction (Quantization)
             self.held_sample = (sample / self.step_size).round() * self.step_size;
         }
 
@@ -251,29 +275,28 @@ impl AudioEffect for BitcrusherEffect {
         self.counter = 0;
         self.held_sample = 0.0;
     }
+
+    fn name(&self) -> &'static str { "Bit Crusher" }
 }
 
 pub struct VarispeedEffect {
     buffer: Vec<f32>,
     write_idx: usize,
     read_idx: f32,
-    speed: f32, // 1.0 = normal, >1.0 = higher/faster, <1.0 = lower/slower
+    speed: f32,
 }
 
 impl VarispeedEffect {
-    /// speed: 0.5 (half speed/pitch) to 2.0 (double speed/pitch)
     pub fn new(speed: f32) -> Self {
-        let max_samples = 44100; // 1 second buffer pool
+        let max_samples = 88200;
+        let speed = speed.clamp(0.5, 2.0);
+        
         Self {
             buffer: vec![0.0; max_samples],
             write_idx: 0,
-            read_idx: 0.0,
-            speed: speed.clamp(0.25, 4.0),
+            read_idx: 4000.0, 
+            speed,
         }
-    }
-
-    pub fn set_speed(&mut self, speed: f32) {
-        self.speed = speed.clamp(0.25, 4.0);
     }
 }
 
@@ -281,25 +304,27 @@ impl AudioEffect for VarispeedEffect {
     fn process(&mut self, sample: f32) -> f32 {
         let buf_len = self.buffer.len() as f32;
 
-        // 1. Write incoming sample to buffer
         self.buffer[self.write_idx] = sample;
         self.write_idx = (self.write_idx + 1) % self.buffer.len();
 
-        // 2. Read with fractional interpolation
-        let idx_i = self.read_idx as usize;
-        let idx_f = self.read_idx - idx_i as f32;
+        let idx_i = self.read_idx as usize % self.buffer.len();
+        let idx_f = self.read_idx - self.read_idx.floor();
 
         let next_idx = (idx_i + 1) % self.buffer.len();
         let s0 = self.buffer[idx_i];
         let s1 = self.buffer[next_idx];
 
-        // Linear interpolation between the two closest samples
         let output = s0 * (1.0 - idx_f) + s1 * idx_f;
 
-        // 3. Advance read pointer based on speed factor
         self.read_idx += self.speed;
-        if self.read_idx >= buf_len {
-            self.read_idx -= buf_len;
+
+        let write_f = self.write_idx as f32;
+        let distance = (write_f - self.read_idx + buf_len) % buf_len;
+        
+        if distance < 1000.0 {
+            self.read_idx = (write_f - 2000.0 + buf_len) % buf_len;
+        } else if distance > buf_len - 1000.0 {
+            self.read_idx = (write_f - 4000.0 + buf_len) % buf_len;
         }
 
         output
@@ -308,6 +333,71 @@ impl AudioEffect for VarispeedEffect {
     fn reset(&mut self) {
         self.buffer.fill(0.0);
         self.write_idx = 0;
-        self.read_idx = 0.0;
+        self.read_idx = 4000.0;
     }
+
+    fn name(&self) -> &'static str { "Varispeed" }
+}
+
+pub struct RingModulator {
+    frequency: f32,
+    phase: f32,
+    sample_rate: f32,
+}
+
+impl RingModulator {
+    pub fn new(frequency: f32) -> Self {
+        Self::with_sample_rate(frequency, 44100.0)
+    }
+
+    pub fn with_sample_rate(frequency: f32, sample_rate: f32) -> Self {
+        Self {
+            frequency: frequency.clamp(5.0, 500.0),
+            phase: 0.0,
+            sample_rate: sample_rate.max(1.0),
+        }
+    }
+}
+
+impl AudioEffect for RingModulator {
+    fn process(&mut self, sample: f32) -> f32 {
+        let mod_wave = (2.0 * std::f32::consts::PI * self.phase).sin();
+        
+        self.phase += self.frequency / self.sample_rate;
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+        }
+
+        sample * mod_wave
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+    }
+
+    fn name(&self) -> &'static str { "Ring Modulator" }
+}
+
+pub struct DistortionEffect {
+    drive: f32,
+}
+
+impl DistortionEffect {
+    pub fn new(drive: f32) -> Self {
+        Self {
+            drive: drive.clamp(1.0, 50.0),
+        }
+    }
+}
+
+impl AudioEffect for DistortionEffect {
+    fn process(&mut self, sample: f32) -> f32 {
+        let boosted = sample * (self.drive * 2.0);
+        let distorted = boosted.tanh();
+        distorted * 0.6
+    }
+
+    fn reset(&mut self) {}
+
+    fn name(&self) -> &'static str { "Distortion" }
 }

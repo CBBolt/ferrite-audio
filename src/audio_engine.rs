@@ -68,6 +68,28 @@ impl ChannelStrip {
         }
     }
 
+    /// Removes a single effect at the specified index from this channel strip's chain.
+    pub fn remove_effect(&self, index: usize) -> bool {
+        if let Ok(mut fx) = self.effects.lock() {
+            if index < fx.len() {
+                fx.remove(index);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns a list of strings describing the active effects currently in the chain.
+    pub fn get_effect_names(&self) -> Vec<String> {
+            let mut names = Vec::new();
+            if let Ok(fx) = self.effects.lock() {
+                for (i, effect) in fx.iter().enumerate() {
+                    names.push(format!("[{}] {}", i, effect.name()));
+                }
+            }
+            names
+        }
+
     #[inline]
     pub fn process(&self, mut sample: f32) -> f32 {
         if !self.is_enabled() || self.muted.load(Ordering::Relaxed) {
