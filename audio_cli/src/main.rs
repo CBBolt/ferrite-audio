@@ -1,11 +1,13 @@
-mod device_manager;
-mod effects;
-mod audio_engine;
+
 mod utils;
 
 use utils::{verify_virtual_drivers, prompt_user};
-use audio_engine::AudioEngine;
-use effects::{GainEffect, DcOffsetRemover, LimiterEffect, LowPassFilter, HighPassFilter, DelayEffect, VarispeedEffect, DistortionEffect, RingModulator, BitcrusherEffect, TremoloEffect};
+use audio_core::{
+    AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
+    DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
+    BitcrusherEffect, TremoloEffect, set_voicemeeter_devices_enabled
+};
+
 use std::io::{self, Write};
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -66,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         io::stdin().read_line(&mut choice)?;
         if choice.trim().eq_ignore_ascii_case("y") {
             println!("Enabling virtual audio devices (UAC prompt incoming)...");
-            if let Err(e) = device_manager::set_voicemeeter_devices_enabled(true) {
+            if let Err(e) = set_voicemeeter_devices_enabled(true) {
                 eprintln!("❌ Failed to enable devices: {}", e);
             } else {
                 // Give Windows a buffer to register them after enabling
@@ -115,7 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("   Please check your device names using 'list' or ensure devices are plugged in.");
             
             // Attempt to cleanup virtual devices before exiting
-            let _ = device_manager::set_voicemeeter_devices_enabled(false);
+            let _ = set_voicemeeter_devices_enabled(false);
             return Err(e.into());
         }
     };

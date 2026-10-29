@@ -1,0 +1,9 @@
+[package]
+name = "audio_cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+audio_core = { path = "../audio_core" }
+cpal = "0.15.3"
+anyhow = "1.0"
