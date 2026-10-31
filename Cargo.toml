@@ -2,5 +2,6 @@
 members = [
     "audio_core",
     "audio_cli",
+    "audio_gui",
 ]
 resolver = "2"

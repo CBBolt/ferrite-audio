@@ -312,18 +312,25 @@ impl AudioEngine {
         let name_string = device_name.to_string();
         let name_string_for_err = name_string.clone();
 
+        // 1. Find the device
         let device = host.devices()?
             .find(|d| d.name().map(|n| n.contains(&name_string)).unwrap_or(false))
             .ok_or_else(|| anyhow::anyhow!("Device matching '{}' not found", name_string))?;
 
-        println!("-> Opening stream (Input/Loopback) for: {}", device.name()?);
+        println!("-> Opening input stream for target: '{}' (Matched hardware: '{}')", name_string, device.name()?);
 
+        // 2. Fetch config using your original fallback approach
         let (sample_format, stream_config) = match device.default_input_config() {
-            Ok(config) => (config.sample_format(), config.into()),
-            Err(_) => {
-                let config = device.default_output_config().map_err(|e| {
-                    anyhow::anyhow!("Device '{}' does not support valid audio configurations: {}", name_string, e)
+            Ok(config) => {
+                println!("   Using default input config: Sample Rate = {}, Channels = {}", config.sample_rate().0, config.channels());
+                (config.sample_format(), config.into())
+            }
+            Err(e) => {
+                println!("   Default input config failed ({}), trying output config fallback...", e);
+                let config = device.default_output_config().map_err(|err| {
+                    anyhow::anyhow!("Device '{}' does not support valid audio configurations: {}", name_string, err)
                 })?;
+                println!("   Using output config fallback: Sample Rate = {}, Channels = {}", config.sample_rate().0, config.channels());
                 (config.sample_format(), config.into())
             }
         };
@@ -335,7 +342,6 @@ impl AudioEngine {
                 &stream_config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
                     for &sample in data {
-                        // --- PROCESSED ONCE HERE (Effects + Volume) ---
                         let processed = strip.process(sample);
                         let _ = prod_master.push(processed);
                         let _ = prod_monitor.push(processed);
@@ -349,7 +355,6 @@ impl AudioEngine {
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
                     for &sample in data {
                         let converted = sample as f32 / i16::MAX as f32;
-                        // --- PROCESSED ONCE HERE (Effects + Volume) ---
                         let processed = strip.process(converted);
                         let _ = prod_master.push(processed);
                         let _ = prod_monitor.push(processed);
