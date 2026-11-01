@@ -29,18 +29,24 @@ impl AtomicF32 {
 
 /// Represents an individual audio channel strip (Volume, Mute, Enabled state, and Effects Chain)
 pub struct ChannelStrip {
+    pub name: Mutex<Arc<str>>,
     pub volume: Arc<AtomicF32>,
     pub muted: Arc<AtomicBool>,
     pub enabled: Arc<AtomicBool>,
+    pub send_to_master: Arc<AtomicBool>,
+    pub send_to_monitor: Arc<AtomicBool>,
     pub effects: Mutex<Vec<Box<dyn AudioEffect>>>,
 }
 
 impl ChannelStrip {
-    pub fn new(initial_volume: f32, enabled: bool) -> Self {
+    pub fn new(name: impl Into<Arc<str>>, volume: f32, enabled: bool) -> Self {
         Self {
-            volume: Arc::new(AtomicF32::new(initial_volume)),
+            name: Mutex::new(name.into()),
+            volume: Arc::new(AtomicF32::new(volume)),
             muted: Arc::new(AtomicBool::new(false)),
             enabled: Arc::new(AtomicBool::new(enabled)),
+            send_to_master: Arc::new(AtomicBool::new(true)),
+            send_to_monitor: Arc::new(AtomicBool::new(false)),
             effects: Mutex::new(Vec::new()),
         }
     }
@@ -59,6 +65,14 @@ impl ChannelStrip {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_send_to_master(&self, send: bool) {
+        self.send_to_master.store(send, Ordering::Relaxed);
+    }
+
+    pub fn set_send_to_monitor(&self, send: bool) {
+        self.send_to_monitor.store(send, Ordering::Relaxed);
     }
 
     /// Add a custom effect to this channel's processing chain.
@@ -270,12 +284,18 @@ impl AudioEngine {
         device_name: Option<&str>,
         enabled: bool,
     ) -> Result<ChannelSlot, anyhow::Error> {
-        let strip = Arc::new(ChannelStrip::new(1.0, enabled));
+        // Fall back to a default name if device_name is None
+        let channel_name: Arc<str> = device_name
+            .map(Arc::from)
+            .unwrap_or_else(|| Arc::from("Unassigned Channel"));
+
+        let strip = Arc::new(ChannelStrip::new(channel_name, 1.0, enabled));
         let master_consumer_arc = Arc::new(Mutex::new(None));
         let monitor_consumer_arc = Arc::new(Mutex::new(None));
         let mut stream = None;
 
         if let Some(name) = device_name {
+            *strip.name.lock().unwrap() = Arc::from(name);
             let rb_master = HeapRb::<f32>::new(32768);
             let (prod_master, master_cons) = rb_master.split();
             *master_consumer_arc.lock().unwrap() = Some(master_cons);
@@ -343,8 +363,13 @@ impl AudioEngine {
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
                     for &sample in data {
                         let processed = strip.process(sample);
-                        let _ = prod_master.push(processed);
-                        let _ = prod_monitor.push(processed);
+                        
+                        // Check routing flags atomically per sample/block
+                        let send_master = strip.send_to_master.load(Ordering::Relaxed);
+                        let send_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
+
+                        let _ = prod_master.push(if send_master { processed } else { 0.0 });
+                        let _ = prod_monitor.push(if send_monitor { processed } else { 0.0 });
                     }
                 },
                 err_fn,
@@ -356,8 +381,13 @@ impl AudioEngine {
                     for &sample in data {
                         let converted = sample as f32 / i16::MAX as f32;
                         let processed = strip.process(converted);
-                        let _ = prod_master.push(processed);
-                        let _ = prod_monitor.push(processed);
+                        
+                        // Check routing flags atomically per sample/block
+                        let send_master = strip.send_to_master.load(Ordering::Relaxed);
+                        let send_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
+
+                        let _ = prod_master.push(if send_master { processed } else { 0.0 });
+                        let _ = prod_monitor.push(if send_monitor { processed } else { 0.0 });
                     }
                 },
                 err_fn,
@@ -398,6 +428,8 @@ impl AudioEngine {
         )?;
         slot.stream = Some(new_stream);
         slot.strip.set_enabled(true);
+
+        *slot.strip.name.lock().unwrap() = Arc::from(device_name);
 
         let label = if slot_index == 0 { "Main Mic" } else { &format!("Aux Slot {}", slot_index) };
         println!("✅ {} active with device '{}'", label, device_name);
