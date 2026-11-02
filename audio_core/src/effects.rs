@@ -1,8 +1,11 @@
+use std::any::Any;
+
 /// Trait for audio effects (stateful or stateless DSP processing).
 pub trait AudioEffect: Send + Sync {
     fn process(&mut self, sample: f32) -> f32;
     fn reset(&mut self);
     fn name(&self) -> &'static str;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
 /// A standard Gain/Trim effect with safety clamping.
@@ -27,6 +30,8 @@ impl AudioEffect for GainEffect {
     fn reset(&mut self) {}
 
     fn name(&self) -> &'static str { "Gain" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct LimiterEffect {
@@ -49,6 +54,8 @@ impl AudioEffect for LimiterEffect {
     fn reset(&mut self) {}
 
     fn name(&self) -> &'static str { "Limiter" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct LowPassFilter {
@@ -78,6 +85,8 @@ impl AudioEffect for LowPassFilter {
     }
 
     fn name(&self) -> &'static str { "Low Pass Filter" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct HighPassFilter {
@@ -111,6 +120,8 @@ impl AudioEffect for HighPassFilter {
     }
 
     fn name(&self) -> &'static str { "High Pass Filter" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct DcOffsetRemover {
@@ -147,6 +158,8 @@ impl AudioEffect for DcOffsetRemover {
     }
 
     fn name(&self) -> &'static str { "DC Offset" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct TremoloEffect {
@@ -187,14 +200,19 @@ impl AudioEffect for TremoloEffect {
     }
 
     fn name(&self) -> &'static str { "Tremolo" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct DelayEffect {
     buffer: Vec<f32>,
     write_index: usize,
-    delay_samples: usize,
-    feedback: f32,
-    mix: f32,
+    sample_rate: f32,
+    
+    // Make these pub so your egui sliders can mutate them directly!
+    pub delay_ms: f32,
+    pub feedback: f32,
+    pub mix: f32,
 }
 
 impl DelayEffect {
@@ -204,13 +222,17 @@ impl DelayEffect {
 
     pub fn with_sample_rate(delay_ms: f32, feedback: f32, mix: f32, sample_rate: f32) -> Self {
         let sample_rate = sample_rate.max(1.0);
-        let delay_samples = ((delay_ms / 1000.0) * sample_rate) as usize;
-        let max_samples = delay_samples.max(1);
+        
+        // Preallocate a fixed maximum buffer (e.g., 5 seconds max) so the user 
+        // can slide the delay up to 5000ms safely without reallocating or crashing.
+        let max_sec = 5.0;
+        let max_samples = (sample_rate * max_sec) as usize;
 
         Self {
             buffer: vec![0.0; max_samples],
             write_index: 0,
-            delay_samples: max_samples,
+            sample_rate,
+            delay_ms: delay_ms.clamp(1.0, 5000.0),
             feedback: feedback.clamp(0.0, 0.95),
             mix: mix.clamp(0.0, 1.0),
         }
@@ -220,7 +242,13 @@ impl DelayEffect {
 impl AudioEffect for DelayEffect {
     fn process(&mut self, sample: f32) -> f32 {
         let len = self.buffer.len();
-        let read_index = (self.write_index + len - self.delay_samples) % len;
+        if len == 0 { return sample; }
+
+        // Dynamically compute delay samples from our live slider `delay_ms`
+        let target_delay_samples = ((self.delay_ms / 1000.0) * self.sample_rate) as usize;
+        let delay_samples = target_delay_samples.clamp(1, len - 1);
+
+        let read_index = (self.write_index + len - delay_samples) % len;
         let delayed_sample = self.buffer[read_index];
 
         let output = sample + delayed_sample * self.feedback;
@@ -237,6 +265,8 @@ impl AudioEffect for DelayEffect {
     }
 
     fn name(&self) -> &'static str { "Delay" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct BitcrusherEffect {
@@ -277,6 +307,8 @@ impl AudioEffect for BitcrusherEffect {
     }
 
     fn name(&self) -> &'static str { "Bit Crusher" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct VarispeedEffect {
@@ -337,6 +369,8 @@ impl AudioEffect for VarispeedEffect {
     }
 
     fn name(&self) -> &'static str { "Varispeed" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct RingModulator {
@@ -376,6 +410,8 @@ impl AudioEffect for RingModulator {
     }
 
     fn name(&self) -> &'static str { "Ring Modulator" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 pub struct DistortionEffect {
@@ -400,4 +436,6 @@ impl AudioEffect for DistortionEffect {
     fn reset(&mut self) {}
 
     fn name(&self) -> &'static str { "Distortion" }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }

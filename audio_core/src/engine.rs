@@ -93,6 +93,21 @@ impl ChannelStrip {
         false
     }
 
+    /// Safely updates an effect at the given index using a closure.
+    /// This allows the UI thread to configure specific parameters on concrete effect types.
+    pub fn update_effect<F>(&self, index: usize, mut update_fn: F) -> bool
+    where
+        F: FnMut(&mut dyn AudioEffect),
+    {
+        if let Ok(mut fx_list) = self.effects.lock() {
+            if index < fx_list.len() {
+                update_fn(&mut *fx_list[index]);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Returns a list of strings describing the active effects currently in the chain.
     pub fn get_effect_names(&self) -> Vec<String> {
             let mut names = Vec::new();
@@ -135,6 +150,7 @@ pub struct ChannelSlot {
     pub strip: Arc<ChannelStrip>,
     pub master_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     pub monitor_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
+    pub viz_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
 }
 
 pub struct AudioEngine {
@@ -292,6 +308,8 @@ impl AudioEngine {
         let strip = Arc::new(ChannelStrip::new(channel_name, 1.0, enabled));
         let master_consumer_arc = Arc::new(Mutex::new(None));
         let monitor_consumer_arc = Arc::new(Mutex::new(None));
+        let viz_consumer_arc = Arc::new(Mutex::new(None));
+
         let mut stream = None;
 
         if let Some(name) = device_name {
@@ -304,12 +322,17 @@ impl AudioEngine {
             let (prod_monitor, monitor_cons) = rb_monitor.split();
             *monitor_consumer_arc.lock().unwrap() = Some(monitor_cons);
 
+            let rb_viz = HeapRb::<f32>::new(4096);
+            let (prod_viz, viz_cons) = rb_viz.split();
+            *viz_consumer_arc.lock().unwrap() = Some(viz_cons);
+
             stream = Some(Self::build_input_stream_for_device(
                 host,
                 name,
                 Arc::clone(&strip),
                 prod_master,
                 prod_monitor,
+                prod_viz,
             )?);
         }
 
@@ -318,6 +341,7 @@ impl AudioEngine {
             strip,
             master_consumer: master_consumer_arc,
             monitor_consumer: monitor_consumer_arc,
+            viz_consumer: viz_consumer_arc,
         })
     }
 
@@ -328,6 +352,7 @@ impl AudioEngine {
         strip: Arc<ChannelStrip>,
         mut prod_master: ringbuf::HeapProducer<f32>,
         mut prod_monitor: ringbuf::HeapProducer<f32>,
+        mut prod_viz: ringbuf::HeapProducer<f32>,
     ) -> Result<Stream, anyhow::Error> {
         let name_string = device_name.to_string();
         let name_string_for_err = name_string.clone();
@@ -370,6 +395,7 @@ impl AudioEngine {
 
                         let _ = prod_master.push(if send_master { processed } else { 0.0 });
                         let _ = prod_monitor.push(if send_monitor { processed } else { 0.0 });
+                        let _ = prod_viz.push(processed);
                     }
                 },
                 err_fn,
@@ -419,12 +445,17 @@ impl AudioEngine {
         let (prod_monitor, monitor_cons) = rb_monitor.split();
         *slot.monitor_consumer.lock().unwrap() = Some(monitor_cons);
 
+        let rb_viz = HeapRb::<f32>::new(4096);
+        let (prod_viz, viz_cons) = rb_viz.split();
+        *slot.viz_consumer.lock().unwrap() = Some(viz_cons);
+
         let new_stream = Self::build_input_stream_for_device(
             &host,
             device_name,
             Arc::clone(&slot.strip),
             prod_master,
             prod_monitor,
+            prod_viz,
         )?;
         slot.stream = Some(new_stream);
         slot.strip.set_enabled(true);

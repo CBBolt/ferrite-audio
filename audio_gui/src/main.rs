@@ -1,7 +1,11 @@
+mod elements;
+
 use audio_core::{AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
     DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
     BitcrusherEffect, TremoloEffect
 };
+
+use elements::{rotary_dial, audio_meter, effect_card, EffectParam};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use eframe::egui;
@@ -102,6 +106,7 @@ enum AppState {
     },
     Running {
         engine: Arc<Mutex<AudioEngine>>,
+        meter_levels: [(f32, f32); 5],
         available_inputs: Vec<String>,
         effect_configs: Vec<EffectConfigState>,
     },
@@ -149,6 +154,8 @@ impl eframe::App for AudioApp {
         let mut start_requested = false;
         let mut new_engine_state = None;
 
+        ctx.request_repaint();
+
         egui::CentralPanel::default().show(ctx, |ui| {
             match &mut self.state {
                 AppState::Config {
@@ -159,7 +166,7 @@ impl eframe::App for AudioApp {
                     selected_monitor,
                     error_message,
                 } => {
-                    ui.heading("🎛️ Audio Router Device Setup");
+                    ui.heading("Audio Router Device Setup");
                     ui.add_space(10.0);
                     ui.label("Select your audio hardware targets before launching the engine:");
                     ui.add_space(15.0);
@@ -233,6 +240,7 @@ impl eframe::App for AudioApp {
                             .unwrap_or_default();
 
                         let effect_configs = vec![EffectConfigState::default(); 5];
+                        let meter_levels = [(0.0f32, 0.0f32); 5];
 
                         match AudioEngine::start(selected_input, "CABLE Input", selected_monitor) {
                             Ok(engine) => {
@@ -241,6 +249,7 @@ impl eframe::App for AudioApp {
                                     engine: Arc::new(Mutex::new(engine)),
                                     available_inputs,
                                     effect_configs,
+                                    meter_levels,
                                 });
                                 start_requested = true;
                             }
@@ -250,27 +259,36 @@ impl eframe::App for AudioApp {
                         }
                     }
                 }
-                AppState::Running { engine, available_inputs, effect_configs } => {
-                    ui.heading("🎛️ Audio Router - Live Mixer");
+                AppState::Running { engine, meter_levels, available_inputs, effect_configs } => {
+                    ui.heading("Audio Router - Live Mixer");
                     ui.add_space(10.0);
 
                     // Lock the engine safely to read/write state
                     if let Ok(mut eng) = engine.lock() {
                         // --- GLOBAL VOLUMES ---
-                        ui.horizontal(|ui| {
-                            ui.label("🔊 Master Volume:");
-                            let mut m_vol = eng.master_volume.load(std::sync::atomic::Ordering::Relaxed);
-                            if ui.add(egui::Slider::new(&mut m_vol, 0.0..=2.0)).changed() {
-                                eng.master_volume.store(m_vol, std::sync::atomic::Ordering::Relaxed);
-                            }
-                        });
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                // Master Volume Column
+                                ui.vertical(|ui| {
+                                    ui.label("🔊 Master");
+                                    let mut m_vol = eng.master_volume.load(std::sync::atomic::Ordering::Relaxed);
+                                    if rotary_dial(ui, &mut m_vol, 0.0..=2.0).changed() {
+                                        eng.master_volume.store(m_vol, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                });
 
-                        ui.horizontal(|ui| {
-                            ui.label("🎧 Monitor Volume:");
-                            let mut mon_vol = eng.monitor_volume.load(std::sync::atomic::Ordering::Relaxed);
-                            if ui.add(egui::Slider::new(&mut mon_vol, 0.0..=2.0)).changed() {
-                                eng.monitor_volume.store(mon_vol, std::sync::atomic::Ordering::Relaxed);
-                            }
+                                ui.add_space(10.0);
+
+                                // Monitor Volume Column
+                                ui.vertical(|ui| {
+                                    ui.label("🎧 Monitor");
+                                    let mut mon_vol = eng.monitor_volume.load(std::sync::atomic::Ordering::Relaxed);
+                                    if rotary_dial(ui, &mut mon_vol, 0.0..=2.0).changed() {
+                                        eng.monitor_volume.store(mon_vol, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                });
+
+                            });
                         });
 
                         ui.separator();
@@ -293,6 +311,7 @@ impl eframe::App for AudioApp {
                                     effect_configs.push(EffectConfigState::default());
                                 }
                                 let config = &mut effect_configs[i];
+                                let mut add_clicked = false;
 
                                 ui.group(|ui| {
                                     ui.horizontal(|ui| {
@@ -306,7 +325,7 @@ impl eframe::App for AudioApp {
                                         let has_stream = eng.channels[i].stream.is_some();
                                         if has_stream {
                                             ui.colored_label(egui::Color32::GREEN, "🟢 Active");
-                                            if ui.button("⏹ Stop").clicked() {
+                                            if i != 0 && ui.button("⏹ Stop").clicked() {
                                                 action_to_run = Some((i, None));
                                             }
                                         } else {
@@ -316,36 +335,6 @@ impl eframe::App for AudioApp {
                                                     action_to_run = Some((i, Some(default_dev.clone())));
                                                 }
                                             }
-                                        }
-                                    });
-
-                                    ui.horizontal(|ui| {
-                                        ui.label("Device:");
-                                        let channel = &eng.channels[i];
-                                        let name_guard = channel.strip.name.lock().unwrap();
-                                        let has_stream = channel.stream.is_some();
-                                        let current_text = if has_stream {
-                                            name_guard.as_ref()
-                                        } else {
-                                            "Select device to start..."
-                                        };
-
-                                        egui::ComboBox::from_id_salt(format!("channel_dev_combo_{}", i))
-                                            .selected_text(current_text)
-                                            .show_ui(ui, |ui| {
-                                                for dev in &*available_inputs {
-                                                    if ui.button(dev).clicked() {
-                                                        action_to_run = Some((i, Some(dev.clone())));
-                                                    }
-                                                }
-                                            });
-                                    });
-
-                                    ui.horizontal(|ui| {
-                                        ui.label("Volume:");
-                                        let mut strip_vol = eng.channels[i].strip.volume.load(std::sync::atomic::Ordering::Relaxed);
-                                        if ui.add(egui::Slider::new(&mut strip_vol, 0.0..=2.0).text("")).changed() {
-                                            eng.channels[i].strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
                                         }
 
                                         ui.add_space(10.0);
@@ -380,6 +369,53 @@ impl eframe::App for AudioApp {
                                         });
                                     });
 
+                                    ui.horizontal(|ui| {
+                                        ui.label("Device:");
+                                        let channel = &eng.channels[i];
+                                        let name_guard = channel.strip.name.lock().unwrap();
+                                        let has_stream = channel.stream.is_some();
+                                        let current_text = if has_stream {
+                                            name_guard.as_ref()
+                                        } else {
+                                            "Select device to start..."
+                                        };
+                                        
+                                        if i == 0 {
+                                            // Slot 0: Show locked label for the main mic chosen in setup
+                                            ui.label(format!("🔒 Main Mic ({})", name_guard.as_ref()));
+                                        } else {
+                                            // Aux slots: Show ComboBox to select device
+                                            egui::ComboBox::from_id_salt(format!("channel_dev_combo_{}", i))
+                                                .selected_text(current_text)
+                                                .show_ui(ui, |ui| {
+                                                    for dev in &*available_inputs {
+                                                        if ui.button(dev).clicked() {
+                                                            action_to_run = Some((i, Some(dev.clone())));
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                    });
+
+                                    ui.vertical(|ui| {
+                                        let mut strip_vol = eng.channels[i].strip.volume.load(std::sync::atomic::Ordering::Relaxed);
+                                        
+                                        if rotary_dial(ui, &mut strip_vol, 0.0..=2.0).changed() {
+                                            eng.channels[i].strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
+                                        }
+
+                                        ui.label("Volume");
+                                    });
+
+                                    
+                                    let viz_consumer = &eng.channels[i].viz_consumer;
+                                    audio_meter(
+                                        ui, 
+                                        &viz_consumer, 
+                                        &mut meter_levels[i], 
+                                        egui::vec2(120.0, 14.0)
+                                    );
+
                                     let strip = &eng.channels[i].strip;
                                     let effect_names = strip.get_effect_names();
 
@@ -391,22 +427,57 @@ impl eframe::App for AudioApp {
                                                 ui.colored_label(egui::Color32::GRAY, "No effects added yet.");
                                             } else {
                                                 ui.label("Active Effects:");
+
                                                 let mut fx_to_remove: Option<usize> = None;
 
-                                                for (fx_idx, name) in effect_names.iter().enumerate() {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(name);
-                                                        if ui.small_button("❌").clicked() {
-                                                            fx_to_remove = Some(fx_idx);
-                                                        }
-                                                    });
+                                                // Lock and render each active effect in the chain
+                                                if let Ok(mut fx_list) = strip.effects.lock() {
+                                                    for (fx_idx, effect) in fx_list.iter_mut().enumerate() {
+                                                        
+                                                        // Use a unique ID for each effect instance in the strip
+                                                        let header_id = ui.make_persistent_id(format!("fx_header_{}_{}", i, fx_idx));
+                                                        
+                                                        ui.horizontal(|ui| {
+                                                            // Collapsing header acts as the main accordion toggle
+                                                            egui::CollapsingHeader::new(effect.name())
+                                                                .id_salt(header_id)
+                                                                .show(ui, |ui| {
+                                                                    ui.add_space(4.0);
+
+                                                                    // --- RENDER CONTROLS ONLY WHEN EXPANDED ---
+                                                                    if let Some(gain_fx) = effect.as_any_mut().downcast_mut::<GainEffect>() {
+                                                                        ui.add(egui::Slider::new(&mut gain_fx.gain, 0.0..=4.0).text("Gain"));
+                                                                    } 
+                                                                    else if let Some(delay_fx) = effect.as_any_mut().downcast_mut::<DelayEffect>() {
+                                                                        ui.add(egui::Slider::new(&mut delay_fx.delay_ms, 10.0..=2000.0).text("Time (ms)"));
+                                                                        ui.add(egui::Slider::new(&mut delay_fx.feedback, 0.0..=0.95).text("Feedback"));
+                                                                        ui.add(egui::Slider::new(&mut delay_fx.mix, 0.0..=1.0).text("Mix"));
+                                                                    }
+                                                                    else if let Some(limiter_fx) = effect.as_any_mut().downcast_mut::<LimiterEffect>() {
+                                                                        ui.add(egui::Slider::new(&mut limiter_fx.threshold, 0.1..=1.0).text("Threshold"));
+                                                                    }
+                                                                    // Add other effect downcasts here...
+                                                                    
+                                                                    ui.add_space(4.0);
+                                                                });
+
+                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                if ui.small_button("❌").clicked() {
+                                                                    fx_to_remove = Some(fx_idx);
+                                                                }
+                                                            });
+                                                        });
+
+                                                        ui.add_space(4.0);
+                                                    }
                                                 }
 
+                                                // Handle staged deletion safely after the loop
                                                 if let Some(idx) = fx_to_remove {
                                                     strip.remove_effect(idx);
                                                 }
 
-                                                if ui.button("🧹 Clear All Effects").clicked() {
+                                                if ui.button("Clear All Effects").clicked() {
                                                     strip.clear_effects();
                                                 }
                                             }
@@ -437,42 +508,48 @@ impl eframe::App for AudioApp {
 
                                             ui.add_space(4.0);
 
-                                            match config.selected_type {
-                                                EffectTypeSelection::Gain => {
-                                                    ui.add(egui::Slider::new(&mut config.gain_val, 0.0..=4.0).text("Gain Multiplier"));
-                                                }
-                                                EffectTypeSelection::Limiter => {
-                                                    ui.add(egui::Slider::new(&mut config.limiter_val, 0.1..=1.0).text("Threshold"));
-                                                }
-                                                EffectTypeSelection::LowPass | EffectTypeSelection::HighPass => {
-                                                    ui.add(egui::Slider::new(&mut config.cutoff_val, 0.01..=1.0).text("Cutoff Frequency"));
-                                                }
-                                                EffectTypeSelection::Dc => {
-                                                    ui.label("Removes DC bias offset automatically (No parameters).");
-                                                }
-                                                EffectTypeSelection::Delay => {
-                                                    ui.add(egui::Slider::new(&mut config.delay_ms, 10.0..=2000.0).text("Delay (ms)"));
-                                                    ui.add(egui::Slider::new(&mut config.delay_fb, 0.0..=0.95).text("Feedback"));
-                                                    ui.add(egui::Slider::new(&mut config.delay_mix, 0.0..=1.0).text("Mix"));
-                                                }
-                                                EffectTypeSelection::Varispeed => {
-                                                    ui.add(egui::Slider::new(&mut config.speed_val, 0.5..=2.0).text("Speed Multiplier"));
-                                                }
-                                                EffectTypeSelection::RingMod => {
-                                                    ui.add(egui::Slider::new(&mut config.freq_val, 1.0..=500.0).text("Modulation Freq (Hz)"));
-                                                }
-                                                EffectTypeSelection::Bitcrusher => {
-                                                    ui.add(egui::Slider::new(&mut config.bits_val, 2..=24).text("Bit Depth"));
-                                                    ui.add(egui::Slider::new(&mut config.downsample_val, 1..=32).text("Downsample Factor"));
-                                                }
-                                                EffectTypeSelection::Tremolo => {
-                                                    ui.add(egui::Slider::new(&mut config.tremolo_rate, 0.1..=20.0).text("Rate (Hz)"));
-                                                    ui.add(egui::Slider::new(&mut config.tremolo_depth, 0.0..=1.0).text("Depth"));
-                                                }
-                                                EffectTypeSelection::Distortion => {
-                                                    ui.add(egui::Slider::new(&mut config.distortion_drive, 1.0..=20.0).text("Drive"));
-                                                }
-                                            }
+                                            // match config.selected_type {
+                                            //     EffectTypeSelection::Gain => {
+                                            //         let mut params = [
+                                            //             EffectParam { name: "Gain", value: &mut config.gain_val, range: 0.0..=4.0 }
+                                            //         ];
+                                            //         add_clicked = effect_card(ui, "Gain Effect", &mut params, "➕ Add Gain");
+                                            //     }
+                                            //     EffectTypeSelection::Limiter => {
+                                            //         ui.add(egui::Slider::new(&mut config.limiter_val, 0.1..=1.0).text("Threshold"));
+                                            //     }
+                                            //     EffectTypeSelection::LowPass | EffectTypeSelection::HighPass => {
+                                            //         ui.add(egui::Slider::new(&mut config.cutoff_val, 0.01..=1.0).text("Cutoff Frequency"));
+                                            //     }
+                                            //     EffectTypeSelection::Dc => {
+                                            //         ui.label("Removes DC bias offset automatically (No parameters).");
+                                            //     }
+                                            //     EffectTypeSelection::Delay => {
+                                            //         let mut params = [
+                                            //             EffectParam { name: "Time (ms)", value: &mut config.delay_ms, range: 10.0..=2000.0 },
+                                            //             EffectParam { name: "Feedback", value: &mut config.delay_fb, range: 0.0..=0.95 },
+                                            //             EffectParam { name: "Mix", value: &mut config.delay_mix, range: 0.0..=1.0 },
+                                            //         ];
+                                            //         add_clicked = effect_card(ui, "Delay Effect", &mut params, "➕ Add Delay");
+                                            //     }
+                                            //     EffectTypeSelection::Varispeed => {
+                                            //         ui.add(egui::Slider::new(&mut config.speed_val, 0.5..=2.0).text("Speed Multiplier"));
+                                            //     }
+                                            //     EffectTypeSelection::RingMod => {
+                                            //         ui.add(egui::Slider::new(&mut config.freq_val, 1.0..=500.0).text("Modulation Freq (Hz)"));
+                                            //     }
+                                            //     EffectTypeSelection::Bitcrusher => {
+                                            //         ui.add(egui::Slider::new(&mut config.bits_val, 2..=24).text("Bit Depth"));
+                                            //         ui.add(egui::Slider::new(&mut config.downsample_val, 1..=32).text("Downsample Factor"));
+                                            //     }
+                                            //     EffectTypeSelection::Tremolo => {
+                                            //         ui.add(egui::Slider::new(&mut config.tremolo_rate, 0.1..=20.0).text("Rate (Hz)"));
+                                            //         ui.add(egui::Slider::new(&mut config.tremolo_depth, 0.0..=1.0).text("Depth"));
+                                            //     }
+                                            //     EffectTypeSelection::Distortion => {
+                                            //         ui.add(egui::Slider::new(&mut config.distortion_drive, 1.0..=20.0).text("Drive"));
+                                            //     }
+                                            // }
 
                                             ui.add_space(4.0);
 

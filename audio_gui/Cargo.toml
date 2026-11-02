@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 audio_core = { path = "../audio_core" }
 cpal = "0.15.3"
+ringbuf = "0.3.3"
 eframe = "0.29"
 egui = "0.29"
 anyhow = "1.0"

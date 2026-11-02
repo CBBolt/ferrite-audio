@@ -17,9 +17,6 @@ use std::time::Duration;
 TODO:
 Another command to explain windows routing? (optional)
 Bluetooth device resampling?
-cli build to run independently?
-gui experimentation
-GUI / CLI at same time? (console vs UI layout)
 */
 
 fn print_help() {

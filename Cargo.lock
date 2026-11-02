@@ -468,6 +468,7 @@ dependencies = [
  "cpal",
  "eframe",
  "egui",
+ "ringbuf",
 ]
 
 [[package]]
