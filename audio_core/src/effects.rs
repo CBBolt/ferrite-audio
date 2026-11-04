@@ -1,5 +1,13 @@
 use std::any::Any;
 
+/*
+TODO 
+
+Update audio effects to allow for updating all fields publicly
+Cleanup audio effects / add additional ones?
+
+*/ 
+
 /// Trait for audio effects (stateful or stateless DSP processing).
 pub trait AudioEffect: Send + Sync {
     fn process(&mut self, sample: f32) -> f32;

@@ -16,7 +16,10 @@ use std::time::Duration;
 /*
 TODO:
 Another command to explain windows routing? (optional)
-Bluetooth device resampling?
+Revist to update CLI for:
+ - Updating effects
+
+Cleanup CLI / add channel visualization?
 */
 
 fn print_help() {
@@ -34,7 +37,8 @@ fn print_help() {
     println!("  ----------------- Effects Commands -----------------");
     println!("  fx <slot 0-4> list                - List active effects in a slot");
     println!("  fx <slot 0-4> clear               - Remove all effects from a channel");
-    println!("  fx <slot 0-4> remove <fx_idx>     - Remove a specific effect by its index");println!("  fx <slot 0-4> add gain <val>      - Add gain (0.0 - 4.0)");
+    println!("  fx <slot 0-4> remove <fx_idx>     - Remove a specific effect by its index");
+    println!("  fx <slot 0-4> add gain <val>      - Add gain (0.0 - 4.0)");
     println!("  fx <slot 0-4> add limiter <val>   - Add limiter threshold (0.1 - 1.0)");
     println!("  fx <slot 0-4> add lowpass <val>   - Add low-pass filter (0.01 - 1.0)");
     println!("  fx <slot 0-4> add highpass <val>  - Add high-pass filter (0.0 - 0.99)");

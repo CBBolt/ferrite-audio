@@ -217,3 +217,194 @@ pub fn audio_meter(
         painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 60, 70)));
     }
 }
+
+// Define a reusable struct or just a clean function signature
+pub fn channel_strip_ui(
+    ui: &mut egui::Ui,
+    name: &str,
+    accent_color: egui::Color32,
+    volume_db: &mut f32,
+    is_muted: &mut bool,
+    is_soloed: &mut bool,
+    routing_dest: &str,
+    effects: &mut [EffectSlot],
+) {
+    // Custom Frame styling for the card
+    egui::Frame::default()
+        .fill(egui::Color32::from_rgb(24, 24, 27)) // Zinc 900
+        .rounding(8.0)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(63, 63, 70))) // Zinc 700
+        .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+        .shadow(egui::Shadow {
+            offset: egui::vec2(0.0, 4.0),
+            blur: 8.0,
+            spread: 0.0,
+            color: egui::Color32::from_black_alpha(100),
+        })
+        .show(ui, |ui| {
+            // Fix the width of each channel strip card
+            ui.set_width(110.0);
+
+            ui.vertical(|ui| {
+                // 1. Header with color accent tag and track name
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(6.0, 14.0), 
+                        egui::Sense::hover()
+                    );
+                    ui.painter().rect_filled(rect, 2.0, accent_color);
+                    
+                    ui.strong(name)
+                });
+
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                // 2. Mute / Solo Toggle Buttons
+                ui.horizontal(|ui| {
+                    // Custom styling for active Mute state (e.g., Red when active)
+                    let mute_color = if *is_muted { 
+                        egui::Color32::from_rgb(220, 38, 38) 
+                    } else { 
+                        egui::Color32::from_rgb(63, 63, 70) 
+                    };
+                    
+                    if ui.add(egui::Button::new("M").fill(mute_color)).clicked() {
+                        *is_muted = !*is_muted;
+                    }
+
+                    // Custom styling for active Solo state (e.g., Yellow when active)
+                    let solo_color = if *is_soloed { 
+                        egui::Color32::from_rgb(234, 179, 8) 
+                    } else { 
+                        egui::Color32::from_rgb(63, 63, 70) 
+                    };
+
+                    if ui.add(egui::Button::new("S").fill(solo_color)).clicked() {
+                        *is_soloed = !*is_soloed;
+                    }
+                });
+
+                ui.add_space(8.0);
+
+                // Vertical Effect Rack Component
+                effect_rack_ui(ui, effects);
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                // 3. Vertical Volume Fader
+                ui.add(
+                    egui::Slider::new(volume_db, -60.0..=6.0)
+                        .vertical()
+                        .show_value(true)
+                        .text("dB")
+                );
+
+                ui.add_space(8.0);
+
+                // 4. Routing Destination Label / Selector
+                ui.label(
+                    egui::RichText::new(format!("-> {}", routing_dest))
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(161, 161, 170))
+                );
+            });
+        });
+}
+
+pub struct EffectSlot {
+    pub name: String,
+    pub enabled: bool,
+    pub param_value: f32,
+    pub show_settings: bool
+}
+
+pub fn effect_rack_ui(ui: &mut egui::Ui, effects: &mut [EffectSlot]) {
+    ui.label(
+        egui::RichText::new("EFFECTS")
+            .size(9.0)
+            .strong()
+            .color(egui::Color32::from_rgb(113, 113, 122))
+    );
+    
+    ui.add_space(2.0);
+
+    egui::ScrollArea::vertical()
+        .max_height(75.0)
+        .id_salt("effect_rack_scroll")
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                for effect in effects.iter_mut() {
+                    let (bg_color, text_color) = if effect.enabled {
+                        (egui::Color32::from_rgb(37, 99, 235), egui::Color32::WHITE)
+                    } else {
+                        (egui::Color32::from_rgb(39, 39, 42), egui::Color32::from_rgb(161, 161, 170))
+                    };
+
+                    // Render the effect badge frame
+                    let response = egui::Frame::default()
+                        .fill(bg_color)
+                        .rounding(4.0)
+                        .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&effect.name)
+                                        .size(10.0)
+                                        .color(text_color)
+                                );
+                                
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    // Optional small dot showing if settings window is active
+                                    if effect.show_settings {
+                                        ui.colored_label(egui::Color32::YELLOW, "•");
+                                    }
+                                });
+                            });
+                        });
+
+                    // Clicking the badge toggles its settings popout window
+                    if response.response.interact(egui::Sense::click()).clicked() {
+                        effect.show_settings = !effect.show_settings;
+                    }
+
+                    ui.add_space(2.0);
+                }
+            });
+        });
+
+    // Render any active popout windows outside the scroll area
+    for effect in effects.iter_mut() {
+        if effect.show_settings {
+            let mut open = true;
+            
+            // Create a floating egui window for this effect's settings
+            egui::Window::new(format!("{} Settings", effect.name))
+                .open(&mut open)
+                .default_size(egui::vec2(200.0, 120.0))
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.heading(&effect.name);
+                    ui.separator();
+
+                    // Bypass / Enable toggle inside the settings popup
+                    ui.checkbox(&mut effect.enabled, "Effect Enabled");
+
+                    ui.add_space(8.0);
+
+                    // Dummy slider representing a plugin parameter (e.g., Mix, Cutoff, Gain)
+                    ui.label("Parameter Control:");
+                    ui.add(egui::Slider::new(&mut effect.param_value, 0.0..=100.0).text("%"));
+                });
+
+            // If the user clicks the "X" close button on the window, close it
+            if !open {
+                effect.show_settings = false;
+            }
+        }
+    }
+}
