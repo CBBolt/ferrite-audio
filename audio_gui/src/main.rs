@@ -2,7 +2,7 @@ mod elements;
 
 use audio_core::{AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
     DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
-    BitcrusherEffect, TremoloEffect
+    BitcrusherEffect, TremoloEffect, EffectConfigState
 };
 
 use elements::{rotary_dial, audio_meter, effect_card, channel_strip_ui, EffectParam, EffectSlot};
@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 
 TODO: 
 
-Add Channel strip card
 Update effects / settings layout
 Update UI for app
 
@@ -24,7 +23,7 @@ Update UI for app
 pub struct AudioApp {
     pub engine: Option<Arc<Mutex<AudioEngine>>>,
     pub meter_levels: [(f32, f32); 5],
-    // pub effect_configs: Vec<EffectConfigState>,
+    pub effect_configs: Vec<EffectConfigState>,
     pub show_settings: bool,
     
     // Hardware device caching & selections
@@ -40,6 +39,7 @@ impl AudioApp {
         let mut app = Self {
             engine: None,
             meter_levels: [(0.0, 0.0); 5],
+            effect_configs: vec![EffectConfigState::default(); 5],
 
             // effect_configs: vec![EffectConfigState::default(); 5],
             show_settings: false,
@@ -115,6 +115,8 @@ impl eframe::App for AudioApp {
         // Keep 60 FPS repaint running for the meters
         ctx.request_repaint();
 
+        let input_devices = self.output_devices.clone();
+
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Audio Router - Studio Mixer");
@@ -134,8 +136,8 @@ impl eframe::App for AudioApp {
             // --- MAIN MIXER VIEW ---
             if let Some(ref engine_arc) = self.engine {
                 
-                // egui::ScrollArea::horizontal().show(ui, |ui| {
-                //     // ui.horizontal(|ui| {
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    ui.horizontal(|ui| {
                 //     //     // Example track states (normally stored in your app struct)
                 //     //     let mut vocals_vol = -3.0;
                 //     //     let mut vocals_muted = false;
@@ -166,36 +168,97 @@ impl eframe::App for AudioApp {
                 //     // });
                 // });
 
-                if let Ok(eng) = engine_arc.lock() {
+                if let Ok(mut eng) = engine_arc.lock() {
                     ui.heading("Audio Mixer Channels");
 
                     // 1. Always show Main Microphone (Slot 0)
-                    ui.horizontal(|ui| {
-                        ui.label("🎙️ Main Microphone 🟢 Active");
-                        // Main mic volume / controls here...
-                    });
+                    // ui.horizontal(|ui| {
+                    //     ui.label("🎙️ Main Microphone 🟢 Active");
+                    //     // Main mic volume / controls here...
+                    // });
+
+                    // {
+                    //     let mic_channel_ref = &eng.channels[0];
+
+                    //     channel_strip_ui(
+                    //         ui,
+                    //         "Microphone",
+                    //         egui::Color32::from_rgb(63, 63, 70),
+                    //         0,
+                    //         mic_channel_ref,
+                    //         &mut self.meter_levels[0],
+                    //         false,
+                    //         None,
+                    //         || { },
+                    //         |_| { }
+                    //     );
+                    // }
 
                     ui.add_space(5.0);
 
                     // 2. Track the first available inactive slot in our pool
                     let mut next_available_slot = None;
+                    
+                    // We collect actions for aux channels to execute after the loop
+                    let mut aux_actions: Vec<(usize, Option<String>, bool, bool)> = Vec::new(); // (index, start_dev, stop_flag, disable_flag)
 
                     // Loop through the aux slots (skipping index 0, which is the main mic)
-                    for (i, slot) in eng.channels.iter().enumerate().skip(1) {
+                    for (i, slot) in eng.channels.iter().enumerate() {
+                        while self.effect_configs.len() <= i {
+                            self.effect_configs.push(EffectConfigState::default());
+                        }
+                        let config = &mut self.effect_configs[i];
+
                         let is_active = slot.strip.is_enabled();
 
+                        // Render the active aux channel strip
                         if is_active {
-                            // Render the active aux channel strip
+                            let mut aux_stop = false;
+                            let mut aux_start: Option<String> = None;
+                            let mut aux_disable = false;
+
                             ui.horizontal(|ui| {
-                                ui.label(format!("Aux Channel {} 🟢 Active", i));
+
+                                {
+                                    let aux_channel_ref = &eng.channels[i];
+                                    channel_strip_ui(
+                                        ui,
+                                        if i == 0 {"Microphone"} else {"Aux"},
+                                        egui::Color32::from_rgb(63, 63, 70),
+                                        i,
+                                        config,
+                                        aux_channel_ref,
+                                        &mut self.meter_levels[i],
+                                        i != 0,
+                                        Some(input_devices.clone()),
+                                        || { aux_stop = true; },
+                                        |dev_name| { aux_start = Some(dev_name); }
+                                    );
+                                }
                                 
-                                if ui.button("🗑️ Disable").clicked() {
-                                    slot.strip.set_enabled(false); // Turn it off, sending it back to the pool
+                                if i != 0 {
+                                    if ui.button("🗑️ Disable").clicked() {
+                                        aux_disable = true;
+                                    }
                                 }
                             });
+
+                            aux_actions.push((i, aux_start, aux_stop, aux_disable));
                         } else if next_available_slot.is_none() {
                             // Capture the index of the very first inactive slot we find
                             next_available_slot = Some(i);
+                        }
+                    }
+
+                    for (i, start_opt, stop_flag, disable_flag) in aux_actions {
+                        if stop_flag {
+                            eng.stop_channel(i, false);
+                        }
+                        if let Some(dev_name) = start_opt {
+                            let _ = eng.start_channel(i, &dev_name);
+                        }
+                        if disable_flag {
+                            eng.channels[i].strip.set_enabled(false);
                         }
                     }
 
@@ -238,7 +301,9 @@ impl eframe::App for AudioApp {
                     //     });
                     //     ui.add_space(5.0);
                     // }
-                }
+                        }
+                    });
+                });
             } else {
                 // Engine hasn't started yet
                 ui.centered_and_justified(|ui| {
@@ -287,18 +352,26 @@ impl eframe::App for AudioApp {
                             .selected_text(&self.selected_input)
                             .show_ui(ui, |ui| {
                                 for dev in &self.input_devices {
-                                    ui.selectable_value(&mut self.selected_input, dev.clone(), dev.clone());
+                                    let response = ui.radio_value(&mut self.selected_input, dev.clone(), dev.clone());
+                                    // if response.changed() {
+                                    //     self.selected_input = response;
+                                    // }
                                 }
                             });
 
                         ui.add_space(15.0);
 
                         ui.label("Monitor / Headphones (Playback):");
+
+                        // Monitor / Output Device Selector
                         egui::ComboBox::from_id_salt("modal_monitor_combo")
                             .selected_text(&self.selected_monitor)
                             .show_ui(ui, |ui| {
                                 for dev in &self.output_devices {
-                                    ui.selectable_value(&mut self.selected_monitor, dev.clone(), dev.clone());
+                                    let response = ui.radio_value(&mut self.selected_monitor, dev.clone(), dev.clone());
+                                    // if response.changed() {
+                                    //     self.selected_monitor = response;
+                                    // }
                                 }
                             });
 

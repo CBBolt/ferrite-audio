@@ -468,7 +468,7 @@ impl AudioEngine {
     }
 
     /// Dynamically stops a channel slot on the fly.
-    pub fn stop_channel(&mut self, slot_index: usize) -> Result<(), anyhow::Error> {
+    pub fn stop_channel(&mut self, slot_index: usize, disable: bool) -> Result<(), anyhow::Error> {
         if slot_index >= self.channels.len() {
             return Err(anyhow::anyhow!("Invalid channel slot index."));
         }
@@ -479,8 +479,10 @@ impl AudioEngine {
         *slot.master_consumer.lock().unwrap() = None;
         *slot.monitor_consumer.lock().unwrap() = None;
 
-        slot.strip.set_enabled(false);
-
+        if disable {
+            slot.strip.set_enabled(false);
+        }
+        
         println!("⏹️ Channel Slot [{}] stopped and removed from mix.", slot_index);
         Ok(())
     }

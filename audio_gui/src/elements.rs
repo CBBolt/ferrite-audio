@@ -1,5 +1,9 @@
 use std::sync::{Arc, Mutex};
 use ringbuf::{HeapConsumer};
+use audio_core::{ChannelSlot, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
+    DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
+    BitcrusherEffect, TremoloEffect, EffectConfigState, EffectTypeSelection
+};
 
 pub fn rotary_dial(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
     let desired_size = egui::Vec2::splat(55.0); // Slightly increased size to fit text comfortably
@@ -124,6 +128,7 @@ pub fn audio_meter(
     viz_consumer: &Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     meter_state: &mut (f32, f32), // (active_level, peak_level)
     size: egui::Vec2,
+    vertical: bool,
 ) {
     let (active_level, peak_level) = meter_state;
 
@@ -174,43 +179,68 @@ pub fn audio_meter(
         // Background track (Dark console charcoal)
         painter.rect_filled(rect, 3.0, egui::Color32::from_rgb(25, 25, 30));
 
-        // Draw the Solid Active Audio Body (RMS Fill)
-        if *active_level > 0.001 {
-            let fill_width = rect.width() * *active_level;
-            let mut fill_rect = rect;
-            fill_rect.max.x = rect.min.x + fill_width;
+        let color = if *active_level < 0.25 {
+            egui::Color32::from_rgb(46, 204, 113) // Green
+        } else if *active_level < 0.707 {
+            egui::Color32::from_rgb(241, 196, 15) // Yellow
+        } else {
+            egui::Color32::from_rgb(231, 76, 60)  // Red
+        };
 
-            let color = if *active_level < 0.25 {
-                egui::Color32::from_rgb(46, 204, 113) // Green
-            } else if *active_level < 0.707 {
-                egui::Color32::from_rgb(241, 196, 15) // Yellow
-            } else {
-                egui::Color32::from_rgb(231, 76, 60)  // Red
-            };
+        if vertical {
+            // Vertical Fill (Bottom up)
+            if *active_level > 0.001 {
+                let fill_height = rect.height() * *active_level;
+                let mut fill_rect = rect;
+                fill_rect.min.y = rect.max.y - fill_height;
+                painter.rect_filled(fill_rect, 3.0, color);
+            }
 
-            painter.rect_filled(fill_rect, 3.0, color);
-        }
+            // Peak Indicator Line (Horizontal across width)
+            if *peak_level > 0.01 {
+                let peak_y = rect.max.y - (rect.height() * *peak_level).min(rect.height());
+                painter.line_segment(
+                    [egui::pos2(rect.min.x, peak_y), egui::pos2(rect.max.x, peak_y)],
+                    egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 255, 255))
+                );
+            }
 
-        // Draw the Crisp Peak Indicator Line (Floating ahead of or at the edge of the fill)
-        if *peak_level > 0.01 {
-            let peak_x = rect.min.x + (rect.width() * *peak_level).min(rect.width());
-            let top_pt = egui::pos2(peak_x, rect.min.y);
-            let bot_pt = egui::pos2(peak_x, rect.max.y);
+            // Studio dB Tick Marks (Left edge)
+            let db_ticks = [(-20.0, 0.1), (-12.0, 0.251), (-6.0, 0.5), (-3.0, 0.707), (0.0, 1.0)];
+            for (_, fraction) in db_ticks {
+                let tick_y = rect.max.y - rect.height() * fraction;
+                painter.line_segment(
+                    [egui::pos2(rect.min.x, tick_y), egui::pos2(rect.min.x + 4.0, tick_y)],
+                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 100))
+                );
+            }
+        } else {
+            // Horizontal Fill (Left to right)
+            if *active_level > 0.001 {
+                let fill_width = rect.width() * *active_level;
+                let mut fill_rect = rect;
+                fill_rect.max.x = rect.min.x + fill_width;
+                painter.rect_filled(fill_rect, 3.0, color);
+            }
 
-            painter.line_segment(
-                [top_pt, bot_pt],
-                egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 255, 255)) // Bright white peak marker
-            );
-        }
+            // Peak Indicator Line (Vertical across height)
+            if *peak_level > 0.01 {
+                let peak_x = rect.min.x + (rect.width() * *peak_level).min(rect.width());
+                painter.line_segment(
+                    [egui::pos2(peak_x, rect.min.y), egui::pos2(peak_x, rect.max.y)],
+                    egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 255, 255))
+                );
+            }
 
-        // Studio dB Tick Marks (-20dB, -12dB, -6dB, -3dB, 0dB)
-        let db_ticks = [(-20.0, 0.1), (-12.0, 0.251), (-6.0, 0.5), (-3.0, 0.707), (0.0, 1.0)];
-        for (_, fraction) in db_ticks {
-            let tick_x = rect.min.x + rect.width() * fraction;
-            painter.line_segment(
-                [egui::pos2(tick_x, rect.min.y), egui::pos2(tick_x, rect.min.y + 4.0)],
-                egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 100))
-            );
+            // Studio dB Tick Marks (Top edge)
+            let db_ticks = [(-20.0, 0.1), (-12.0, 0.251), (-6.0, 0.5), (-3.0, 0.707), (0.0, 1.0)];
+            for (_, fraction) in db_ticks {
+                let tick_x = rect.min.x + rect.width() * fraction;
+                painter.line_segment(
+                    [egui::pos2(tick_x, rect.min.y), egui::pos2(tick_x, rect.min.y + 4.0)],
+                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 100))
+                );
+            }
         }
 
         // Outer border frame
@@ -219,16 +249,22 @@ pub fn audio_meter(
 }
 
 // Define a reusable struct or just a clean function signature
-pub fn channel_strip_ui(
+pub fn channel_strip_ui<FStop, FStart>(
     ui: &mut egui::Ui,
     name: &str,
     accent_color: egui::Color32,
-    volume_db: &mut f32,
-    is_muted: &mut bool,
-    is_soloed: &mut bool,
-    routing_dest: &str,
-    effects: &mut [EffectSlot],
-) {
+    index: usize,
+    config: &mut EffectConfigState,
+    slot: &ChannelSlot,
+    meter_level: &mut (f32, f32),
+    is_aux: bool,
+    input_devices: Option<Vec<String>>,
+    mut on_stop: FStop,          
+    mut on_start: FStart,
+) where
+    FStop: FnMut(),
+    FStart: FnMut(String),
+{
     // Custom Frame styling for the card
     egui::Frame::default()
         .fill(egui::Color32::from_rgb(24, 24, 27)) // Zinc 900
@@ -254,8 +290,43 @@ pub fn channel_strip_ui(
                     );
                     ui.painter().rect_filled(rect, 2.0, accent_color);
                     
-                    ui.strong(name)
+                    ui.strong(name);
                 });
+
+                if is_aux {
+                    // Safely unpack input_devices if it's present (Some)
+                    if let Some(devices) = &input_devices {
+                        ui.label(format!("Aux channel {}", index));
+                        ui.horizontal(|ui| {
+                            ui.label("Device:");
+                            let name_guard = slot.strip.name.lock().unwrap();
+                            let has_stream = slot.stream.is_some();
+                            let current_text = if has_stream {
+                                name_guard.as_ref()
+                            } else {
+                                "Select device to start..."
+                            };
+                            
+                            // Aux slots: Show ComboBox to select device
+                            egui::ComboBox::from_id_salt(format!("channel_dev_combo_{}", index))
+                                .selected_text(current_text)
+                                .show_ui(ui, |ui| {
+                                    for dev in devices {
+                                        if ui.button(dev).clicked() {
+                                            on_start(dev.to_string());
+                                            
+                                        }
+                                    }
+                                });
+
+                            if has_stream {
+                                if ui.button("Stop").clicked() {
+                                    on_stop();
+                                }
+                            }
+                        });
+                    }
+                }
 
                 ui.add_space(4.0);
                 ui.separator();
@@ -264,53 +335,228 @@ pub fn channel_strip_ui(
                 // 2. Mute / Solo Toggle Buttons
                 ui.horizontal(|ui| {
                     // Custom styling for active Mute state (e.g., Red when active)
-                    let mute_color = if *is_muted { 
-                        egui::Color32::from_rgb(220, 38, 38) 
-                    } else { 
-                        egui::Color32::from_rgb(63, 63, 70) 
-                    };
+                    // let mute_color = if *is_muted { 
+                    //     egui::Color32::from_rgb(220, 38, 38) 
+                    // } else { 
+                    //     egui::Color32::from_rgb(63, 63, 70) 
+                    // };
                     
-                    if ui.add(egui::Button::new("M").fill(mute_color)).clicked() {
-                        *is_muted = !*is_muted;
+                    // if ui.add(egui::Button::new("M").fill(mute_color)).clicked() {
+                    //     *is_muted = !*is_muted;
+                    // }
+
+                    // let mut is_muted = strip.muted.load(std::sync::atomic::Ordering::Relaxed);
+                    // let mute_button_text = if is_muted { "🔇 Unmute" } else { "🔊 Mute" };
+                    // let mute_button = if is_muted {
+                    //     ui.add(egui::Button::new(mute_button_text).fill(egui::Color32::DARK_RED))
+                    // } else {
+                    //     ui.button(mute_button_text)
+                    // };
+
+                    let mut muted = slot.strip.muted.load(std::sync::atomic::Ordering::Relaxed);
+                    if ui.checkbox(&mut muted, "Mute").changed() {
+                        slot.strip.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
                     }
+
+                    ui.horizontal(|ui| {
+                        ui.label("Routing:");
+                        let mut send_master = slot.strip.send_to_master.load(std::sync::atomic::Ordering::Relaxed);
+                        if ui.checkbox(&mut send_master, "Master").changed() {
+                            slot.strip.set_send_to_master(send_master);
+                        }
+
+                        ui.add_space(10.0);
+
+                        let mut send_monitor = slot.strip.send_to_monitor.load(std::sync::atomic::Ordering::Relaxed);
+                        if ui.checkbox(&mut send_monitor, "Monitor").changed() {
+                            slot.strip.set_send_to_monitor(send_monitor);
+                        }
+                    });
 
                     // Custom styling for active Solo state (e.g., Yellow when active)
-                    let solo_color = if *is_soloed { 
-                        egui::Color32::from_rgb(234, 179, 8) 
-                    } else { 
-                        egui::Color32::from_rgb(63, 63, 70) 
-                    };
+                    // let solo_color = if *is_soloed { 
+                    //     egui::Color32::from_rgb(234, 179, 8) 
+                    // } else { 
+                    //     egui::Color32::from_rgb(63, 63, 70) 
+                    // };
 
-                    if ui.add(egui::Button::new("S").fill(solo_color)).clicked() {
-                        *is_soloed = !*is_soloed;
-                    }
+                    // if ui.add(egui::Button::new("S").fill(solo_color)).clicked() {
+                    //     *is_soloed = !*is_soloed;
+                    // }
                 });
 
                 ui.add_space(8.0);
 
                 // Vertical Effect Rack Component
-                effect_rack_ui(ui, effects);
+                // effect_rack_ui(ui, effects);
+
+                let viz_consumer = &slot.viz_consumer;
+                audio_meter(
+                    ui, 
+                    &viz_consumer, 
+                    meter_level, 
+                    egui::vec2(120.0, 14.0),
+                    true
+                );
 
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(4.0);
 
                 // 3. Vertical Volume Fader
-                ui.add(
-                    egui::Slider::new(volume_db, -60.0..=6.0)
-                        .vertical()
-                        .show_value(true)
-                        .text("dB")
-                );
+                let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
+                                        
+                if rotary_dial(ui, &mut strip_vol, 0.0..=2.0).changed() {
+                    slot.strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
+                }
 
                 ui.add_space(8.0);
 
+                let strip = &slot.strip;
+                let effect_names = strip.get_effect_names();
+
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new(format!("✨ Effects Chain ({})", effect_names.len()))
+                    .id_salt(format!("fx_header_{}", index))
+                    .show(ui, |ui| {
+                        if effect_names.is_empty() {
+                            ui.colored_label(egui::Color32::GRAY, "No effects added yet.");
+                        } else {
+                            ui.label("Active Effects:");
+
+                            let mut fx_to_remove: Option<usize> = None;
+
+                            // Lock and render each active effect in the chain
+                            if let Ok(mut fx_list) = strip.effects.lock() {
+                                for (fx_idx, effect) in fx_list.iter_mut().enumerate() {
+                                    
+                                    // Use a unique ID for each effect instance in the strip
+                                    let header_id = ui.make_persistent_id(format!("fx_header_{}_{}", index, fx_idx));
+                                    
+                                    ui.horizontal(|ui| {
+                                        // Collapsing header acts as the main accordion toggle
+                                        egui::CollapsingHeader::new(effect.name())
+                                            .id_salt(header_id)
+                                            .show(ui, |ui| {
+                                                ui.add_space(4.0);
+
+                                                // --- RENDER CONTROLS ONLY WHEN EXPANDED ---
+                                                if let Some(gain_fx) = effect.as_any_mut().downcast_mut::<GainEffect>() {
+                                                    ui.add(egui::Slider::new(&mut gain_fx.gain, 0.0..=4.0).text("Gain"));
+                                                } 
+                                                else if let Some(delay_fx) = effect.as_any_mut().downcast_mut::<DelayEffect>() {
+                                                    ui.add(egui::Slider::new(&mut delay_fx.delay_ms, 10.0..=2000.0).text("Time (ms)"));
+                                                    ui.add(egui::Slider::new(&mut delay_fx.feedback, 0.0..=0.95).text("Feedback"));
+                                                    ui.add(egui::Slider::new(&mut delay_fx.mix, 0.0..=1.0).text("Mix"));
+                                                }
+                                                else if let Some(limiter_fx) = effect.as_any_mut().downcast_mut::<LimiterEffect>() {
+                                                    ui.add(egui::Slider::new(&mut limiter_fx.threshold, 0.1..=1.0).text("Threshold"));
+                                                }
+                                                // Add other effect downcasts here...
+                                                
+                                                ui.add_space(4.0);
+                                            });
+
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.small_button("❌").clicked() {
+                                                fx_to_remove = Some(fx_idx);
+                                            }
+                                        });
+                                    });
+
+                                    ui.add_space(4.0);
+                                }
+                            }
+
+                            // Handle staged deletion safely after the loop
+                            if let Some(idx) = fx_to_remove {
+                                strip.remove_effect(idx);
+                            }
+
+                            if ui.button("Clear All Effects").clicked() {
+                                strip.clear_effects();
+                            }
+                        }
+
+                        ui.separator();
+                        ui.strong("Add New Effect");
+
+                        egui::ComboBox::from_id_salt(format!("fx_type_combo_{}", index))
+                            .selected_text(config.selected_type.name())
+                            .show_ui(ui, |ui| {
+                                let all_types = [
+                                    EffectTypeSelection::Gain,
+                                    EffectTypeSelection::Limiter,
+                                    EffectTypeSelection::LowPass,
+                                    EffectTypeSelection::HighPass,
+                                    EffectTypeSelection::Dc,
+                                    EffectTypeSelection::Delay,
+                                    EffectTypeSelection::Varispeed,
+                                    EffectTypeSelection::RingMod,
+                                    EffectTypeSelection::Bitcrusher,
+                                    EffectTypeSelection::Tremolo,
+                                    EffectTypeSelection::Distortion,
+                                ];
+                                for t in all_types {
+                                    ui.selectable_value(&mut config.selected_type, t, t.name());
+                                }
+                            });
+
+                        ui.add_space(4.0);
+
+                        if ui.button("➕ Add Effect to Chain").clicked() {
+                            match config.selected_type {
+                                EffectTypeSelection::Gain => {
+                                    strip.add_effect(GainEffect::new(config.gain_val));
+                                }
+                                EffectTypeSelection::Limiter => {
+                                    strip.add_effect(LimiterEffect::new(config.limiter_val));
+                                }
+                                EffectTypeSelection::LowPass => {
+                                    strip.add_effect(LowPassFilter::new(config.cutoff_val));
+                                }
+                                EffectTypeSelection::HighPass => {
+                                    strip.add_effect(HighPassFilter::new(config.cutoff_val));
+                                }
+                                EffectTypeSelection::Dc => {
+                                    strip.add_effect(DcOffsetRemover::new());
+                                }
+                                EffectTypeSelection::Delay => {
+                                    strip.add_effect(DelayEffect::new(config.delay_ms, config.delay_fb, config.delay_mix));
+                                }
+                                EffectTypeSelection::Varispeed => {
+                                    strip.add_effect(VarispeedEffect::new(config.speed_val));
+                                }
+                                EffectTypeSelection::RingMod => {
+                                    strip.add_effect(RingModulator::new(config.freq_val));
+                                }
+                                EffectTypeSelection::Bitcrusher => {
+                                    strip.add_effect(BitcrusherEffect::new(config.bits_val, config.downsample_val));
+                                }
+                                EffectTypeSelection::Tremolo => {
+                                    strip.add_effect(TremoloEffect::new(config.tremolo_rate, config.tremolo_depth));
+                                }
+                                EffectTypeSelection::Distortion => {
+                                    strip.add_effect(DistortionEffect::new(config.distortion_drive));
+                                }
+                            }
+                        }
+                    });
+
                 // 4. Routing Destination Label / Selector
-                ui.label(
-                    egui::RichText::new(format!("-> {}", routing_dest))
-                        .size(11.0)
-                        .color(egui::Color32::from_rgb(161, 161, 170))
-                );
+                // ui.label(
+                //     egui::RichText::new(format!("-> {}", routing_dest))
+                //         .size(11.0)
+                //         .color(egui::Color32::from_rgb(161, 161, 170))
+                // );
+
+                // if let Some((i, device_opt)) = action_to_run {
+                //     if let Some(dev_name) = device_opt {
+                //         let _ = eng.start_channel(i, &dev_name);
+                //     } else {
+                //         let _ = eng.stop_channel(i);
+                //     }
+                // }
             });
         });
 }
@@ -407,4 +653,33 @@ pub fn effect_rack_ui(ui: &mut egui::Ui, effects: &mut [EffectSlot]) {
             }
         }
     }
+}
+
+pub fn radio_select<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    id_source: impl std::hash::Hash,
+    current_value: &mut T,
+    options: &[(T, String)], // Pairs of (Value, Display Label)
+) -> bool {
+    let mut changed = false;
+
+    // Find the label for the currently selected value to display on the button
+    let current_label = options
+        .iter()
+        .find(|(val, _)| val == current_value)
+        .map(|(_, label)| label.as_str())
+        .unwrap_or("Select...");
+
+    egui::ComboBox::from_id_source(id_source)
+        .selected_text(current_label)
+        .show_ui(ui, |ui| {
+            for (val, label) in options {
+                let response = ui.radio_value(current_value, val.clone(), label);
+                if response.changed() {
+                    changed = true;
+                }
+            }
+        });
+
+    changed
 }

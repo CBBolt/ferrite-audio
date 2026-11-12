@@ -8,6 +8,79 @@ Cleanup audio effects / add additional ones?
 
 */ 
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EffectTypeSelection {
+    Gain,
+    Limiter,
+    LowPass,
+    HighPass,
+    Dc,
+    Delay,
+    Varispeed,
+    RingMod,
+    Bitcrusher,
+    Tremolo,
+    Distortion,
+}
+
+impl EffectTypeSelection {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Gain => "Gain",
+            Self::Limiter => "Limiter",
+            Self::LowPass => "Low-Pass Filter",
+            Self::HighPass => "High-Pass Filter",
+            Self::Dc => "DC Offset Remover",
+            Self::Delay => "Delay Effect",
+            Self::Varispeed => "Varispeed",
+            Self::RingMod => "Ring Modulator",
+            Self::Bitcrusher => "Bitcrusher",
+            Self::Tremolo => "Tremolo",
+            Self::Distortion => "Distortion / Overdrive",
+        }
+    }
+}
+
+/// 2. UI Configuration State holding slider values
+#[derive(Clone, Copy)]
+pub struct EffectConfigState {
+    pub selected_type: EffectTypeSelection,
+    pub gain_val: f32,
+    pub limiter_val: f32,
+    pub cutoff_val: f32,
+    pub delay_ms: f32,
+    pub delay_fb: f32,
+    pub delay_mix: f32,
+    pub speed_val: f32,
+    pub freq_val: f32,
+    pub bits_val: u32,
+    pub downsample_val: usize,
+    pub tremolo_rate: f32,
+    pub tremolo_depth: f32,
+    pub distortion_drive: f32,
+}
+
+impl Default for EffectConfigState {
+    fn default() -> Self {
+        Self {
+            selected_type: EffectTypeSelection::Gain,
+            gain_val: 1.0,
+            limiter_val: 0.95,
+            cutoff_val: 0.5,
+            delay_ms: 250.0,
+            delay_fb: 0.4,
+            delay_mix: 0.3,
+            speed_val: 1.0,
+            freq_val: 40.0,
+            bits_val: 8,
+            downsample_val: 2,
+            tremolo_rate: 4.0,
+            tremolo_depth: 0.7,
+            distortion_drive: 5.0,
+        }
+    }
+}
+
 /// Trait for audio effects (stateful or stateless DSP processing).
 pub trait AudioEffect: Send + Sync {
     fn process(&mut self, sample: f32) -> f32;
@@ -22,7 +95,7 @@ pub struct GainEffect {
 }
 
 impl GainEffect {
-    pub fn new(gain: f32) -> Self {
+    pub fn new(gain: f32) -> Self { 
         Self {
             // Clamped between 0.0 and 4.0 (+12dB max boost)
             gain: gain.clamp(0.0, 4.0),
