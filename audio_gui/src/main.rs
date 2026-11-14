@@ -2,7 +2,7 @@ mod elements;
 
 use audio_core::{AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
     DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
-    BitcrusherEffect, TremoloEffect, EffectConfigState
+    BitcrusherEffect, TremoloEffect, EffectConfigState, open_win11_volume_mixer
 };
 
 use elements::{rotary_dial, audio_meter, effect_card, channel_strip_ui, EffectParam, EffectSlot};
@@ -20,11 +20,17 @@ Update UI for app
 
 */
 
+pub struct ChannelStateData {
+    pub name: String,
+    pub color: egui::Color32,
+}
+
 pub struct AudioApp {
     pub engine: Option<Arc<Mutex<AudioEngine>>>,
     pub meter_levels: [(f32, f32); 5],
     pub effect_configs: Vec<EffectConfigState>,
     pub show_settings: bool,
+    pub channels: Vec<ChannelStateData>,
     
     // Hardware device caching & selections
     pub input_devices: Vec<String>,
@@ -36,13 +42,22 @@ pub struct AudioApp {
 
 impl AudioApp {
     pub fn new() -> Self {
+        let num_channels = 5; // Matching your 5-element meter_levels and effect_configs
+        let channels: Vec<ChannelStateData> = (0..num_channels).map(|i| {
+            let default_name = if i == 0 { "Microphone".to_string() } else { format!("Aux {}", i) };
+            ChannelStateData {
+                name: default_name,
+                color: egui::Color32::from_rgb(63, 63, 70),
+            }
+        }).collect();
+
         let mut app = Self {
             engine: None,
             meter_levels: [(0.0, 0.0); 5],
             effect_configs: vec![EffectConfigState::default(); 5],
-
-            // effect_configs: vec![EffectConfigState::default(); 5],
             show_settings: false,
+            channels,
+
             input_devices: Vec::new(),
             output_devices: Vec::new(),
             selected_input: String::new(),
@@ -123,10 +138,14 @@ impl eframe::App for AudioApp {
                 ui.add_space(20.0);
                 
                 // Settings Modal Toggle Button
-                if ui.button("⚙️ Settings / Devices").clicked() {
+                if ui.button("Settings / Devices").clicked() {
                     self.show_settings = true;
                     // Refresh available hardware lists when opening settings
                     self.refresh_devices();
+                }
+                
+                if ui.button("Win 11 Volume Mixer").clicked() {
+                    open_win11_volume_mixer();
                 }
             });
 
@@ -138,171 +157,84 @@ impl eframe::App for AudioApp {
                 
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                //     //     // Example track states (normally stored in your app struct)
-                //     //     let mut vocals_vol = -3.0;
-                //     //     let mut vocals_muted = false;
-                //     //     let mut vocals_soloed = false;
 
-                //     //     let mut vocals_effects = vec![
-                //     //         EffectSlot { name: "EQ".to_string(), enabled: true, param_value: 50.0, show_settings: false },
-                //     //         EffectSlot { name: "Compressor".to_string(), enabled: true, param_value: 75.5, show_settings: false },
-                //     //         EffectSlot { name: "De-Esser".to_string(), enabled: false, param_value: 20.0, show_settings: false },
-                //     //         EffectSlot { name: "Saturation".to_string(), enabled: true, param_value: 10.0, show_settings: false },
-                //     //     ];
+                        if let Ok(mut eng) = engine_arc.lock() {
+                            ui.add_space(5.0);
 
-                //     //     // Drop it right into your layout!
-                //     //     channel_strip_ui(
-                //     //         ui,
-                //     //         "Vocals",
-                //     //         egui::Color32::from_rgb(147, 51, 234), // Purple
-                //     //         &mut self.vocals_volume,
-                //     //         &mut self.vocals_muted,
-                //     //         &mut self.vocals_soloed,
-                //     //         "Master Bus",
-                //     //         &mut self.vocals_effects,
-                //     //     );
-
-                //     //     ui.add_space(8.0); // Spacing between channel cards
-
-                //     //     // Repeat for next channel..
-                //     // });
-                // });
-
-                if let Ok(mut eng) = engine_arc.lock() {
-                    ui.heading("Audio Mixer Channels");
-
-                    // 1. Always show Main Microphone (Slot 0)
-                    // ui.horizontal(|ui| {
-                    //     ui.label("🎙️ Main Microphone 🟢 Active");
-                    //     // Main mic volume / controls here...
-                    // });
-
-                    // {
-                    //     let mic_channel_ref = &eng.channels[0];
-
-                    //     channel_strip_ui(
-                    //         ui,
-                    //         "Microphone",
-                    //         egui::Color32::from_rgb(63, 63, 70),
-                    //         0,
-                    //         mic_channel_ref,
-                    //         &mut self.meter_levels[0],
-                    //         false,
-                    //         None,
-                    //         || { },
-                    //         |_| { }
-                    //     );
-                    // }
-
-                    ui.add_space(5.0);
-
-                    // 2. Track the first available inactive slot in our pool
-                    let mut next_available_slot = None;
-                    
-                    // We collect actions for aux channels to execute after the loop
-                    let mut aux_actions: Vec<(usize, Option<String>, bool, bool)> = Vec::new(); // (index, start_dev, stop_flag, disable_flag)
-
-                    // Loop through the aux slots (skipping index 0, which is the main mic)
-                    for (i, slot) in eng.channels.iter().enumerate() {
-                        while self.effect_configs.len() <= i {
-                            self.effect_configs.push(EffectConfigState::default());
-                        }
-                        let config = &mut self.effect_configs[i];
-
-                        let is_active = slot.strip.is_enabled();
-
-                        // Render the active aux channel strip
-                        if is_active {
-                            let mut aux_stop = false;
-                            let mut aux_start: Option<String> = None;
-                            let mut aux_disable = false;
-
-                            ui.horizontal(|ui| {
-
-                                {
-                                    let aux_channel_ref = &eng.channels[i];
-                                    channel_strip_ui(
-                                        ui,
-                                        if i == 0 {"Microphone"} else {"Aux"},
-                                        egui::Color32::from_rgb(63, 63, 70),
-                                        i,
-                                        config,
-                                        aux_channel_ref,
-                                        &mut self.meter_levels[i],
-                                        i != 0,
-                                        Some(input_devices.clone()),
-                                        || { aux_stop = true; },
-                                        |dev_name| { aux_start = Some(dev_name); }
-                                    );
-                                }
-                                
-                                if i != 0 {
-                                    if ui.button("🗑️ Disable").clicked() {
-                                        aux_disable = true;
-                                    }
-                                }
-                            });
-
-                            aux_actions.push((i, aux_start, aux_stop, aux_disable));
-                        } else if next_available_slot.is_none() {
-                            // Capture the index of the very first inactive slot we find
-                            next_available_slot = Some(i);
-                        }
-                    }
-
-                    for (i, start_opt, stop_flag, disable_flag) in aux_actions {
-                        if stop_flag {
-                            eng.stop_channel(i, false);
-                        }
-                        if let Some(dev_name) = start_opt {
-                            let _ = eng.start_channel(i, &dev_name);
-                        }
-                        if disable_flag {
-                            eng.channels[i].strip.set_enabled(false);
-                        }
-                    }
-
-                    ui.add_space(10.0);
-
-                    // 3. If there is an inactive slot available in our pool, show a single "Add" button
-                    if let Some(idx) = next_available_slot {
-                        if ui.button(format!("➕ Enable Aux Channel {}", idx)).clicked() {
-                            eng.channels[idx].strip.set_enabled(true); // Activate this slot in the pre-allocated pool!
-                        }
-                    } else {
-                        ui.label("⚠️ All aux channels are currently active.");
-                    }
-
-                    // let mut all_active = true;
-
-                    // for (i, slot) in eng.channels.iter().enumerate() {
-
-                    //     let active = slot.strip.is_enabled();
-
-                    //     ui.horizontal(|ui| {
-                    //         let name = slot.strip.name.lock().unwrap().clone();
-
-                    //         if active {
-                    //             ui.label(format!("Slot {} [{}] {}", i, name, active));
-                    //             ui.add_space(10.0);
-
-                    //             // Render our dual-metric meter widget
-                    //             audio_meter(
-                    //                 ui, 
-                    //                 &slot.viz_consumer, 
-                    //                 &mut self.meter_levels[i], 
-                    //                 egui::vec2(150.0, 16.0)
-                    //             );
-                    //         } else {
-                    //             ui.label(format!("Slot {} is inactive", i));
-                    //         }
-
+                            // 2. Track the first available inactive slot in our pool
+                            let mut next_available_slot = None;
                             
-                    //     });
-                    //     ui.add_space(5.0);
-                    // }
-                        }
-                    });
+                            // We collect actions for aux channels to execute after the loop
+                            let mut aux_actions: Vec<(usize, Option<String>, bool, bool)> = Vec::new(); // (index, start_dev, stop_flag, disable_flag)
+
+                            // Loop through the aux slots (skipping index 0, which is the main mic)
+                            for (i, slot) in eng.channels.iter().enumerate() {
+                                while self.effect_configs.len() <= i {
+                                    self.effect_configs.push(EffectConfigState::default());
+                                }
+                                let config = &mut self.effect_configs[i];
+
+                                let is_active = slot.strip.is_enabled();
+
+                                // Render the active aux channel strip
+                                if is_active {
+                                    let mut aux_stop = false;
+                                    let mut aux_start: Option<String> = None;
+                                    let mut aux_disable = false;
+
+                                    ui.horizontal_centered(|ui| {
+
+                                        {
+                                            let aux_channel_ref = &eng.channels[i];
+                                            let channel_data = &mut self.channels[i];
+                                            channel_strip_ui(
+                                                ui,
+                                                &mut channel_data.name,
+                                                &mut channel_data.color,
+                                                i,
+                                                config,
+                                                aux_channel_ref,
+                                                &mut self.meter_levels[i],
+                                                i != 0,
+                                                Some(input_devices.clone()),
+                                                || { aux_stop = true; },
+                                                |dev_name| { aux_start = Some(dev_name); },
+                                                || { aux_disable = true; },
+                                            );
+                                        }
+                                    });
+
+                                    aux_actions.push((i, aux_start, aux_stop, aux_disable));
+                                } else if next_available_slot.is_none() {
+                                    // Capture the index of the very first inactive slot we find
+                                    next_available_slot = Some(i);
+                                }
+                            }
+
+                            for (i, start_opt, stop_flag, disable_flag) in aux_actions {
+                                if stop_flag {
+                                    eng.stop_channel(i, false);
+                                }
+                                if let Some(dev_name) = start_opt {
+                                    let _ = eng.start_channel(i, &dev_name);
+                                }
+                                if disable_flag {
+                                    eng.channels[i].strip.set_enabled(false);
+                                }
+                            }
+
+                            // ui.add_space(10.0);
+
+                            // 3. If there is an inactive slot available in our pool, show a single "Add" button
+                            if let Some(idx) = next_available_slot {
+                                if ui.button(format!("➕ Enable Aux Channel {}", idx)).clicked() {
+                                    eng.channels[idx].strip.set_enabled(true); // Activate this slot in the pre-allocated pool!
+                                }
+                            } else {
+                                ui.label("⚠️ All aux channels are currently active.");
+                            }
+                                }
+                        });
                 });
             } else {
                 // Engine hasn't started yet
