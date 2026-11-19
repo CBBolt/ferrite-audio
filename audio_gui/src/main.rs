@@ -1,11 +1,13 @@
 mod elements;
+mod ui;
 
 use audio_core::{AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
     DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
     BitcrusherEffect, TremoloEffect, EffectConfigState, open_win11_volume_mixer
 };
 
-use elements::{rotary_dial, audio_meter, effect_card, channel_strip_ui, EffectParam, EffectSlot};
+use elements::{rotary_dial, audio_meter, channel_strip_ui};
+use ui::{radio_select};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use eframe::egui;
@@ -127,6 +129,8 @@ impl AudioApp {
 
 impl eframe::App for AudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui_extras::install_image_loaders(ctx);
+
         // Keep 60 FPS repaint running for the meters
         ctx.request_repaint();
 

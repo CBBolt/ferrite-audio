@@ -5,6 +5,37 @@ use audio_core::{ChannelSlot, ChannelStrip, GainEffect, LimiterEffect, LowPassFi
     BitcrusherEffect, TremoloEffect, EffectConfigState, EffectTypeSelection, AudioEffect,
 };
 
+use crate::ui::{PopoutConfig, render_popout, horizontal_line, vertical_line, icon_button, icon_toggle_button};
+
+fn render_color_picker_popup(
+    ui: &mut egui::Ui,
+    index: usize,
+    accent_color: &mut egui::Color32,
+) {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(4.0, 18.0),
+        egui::Sense::click(),
+    );
+
+    ui.painter().rect_filled(rect, 2.0, *accent_color);
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    let config = PopoutConfig {
+        width: Some(110.0),
+        ..Default::default()
+    };
+
+    render_popout(ui, ("color_popup", index), &response, config, |popup_ui| {
+        popup_ui.add_space(4.0);
+        egui::color_picker::color_picker_color32(
+            popup_ui,
+            accent_color,
+            egui::color_picker::Alpha::Opaque,
+        );
+        popup_ui.add_space(4.0);
+    });
+}
+
 pub fn rotary_dial(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
     let desired_size = egui::Vec2::splat(55.0); // Slightly increased size to fit text comfortably
     let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::drag());
@@ -71,56 +102,6 @@ pub fn rotary_dial(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInc
     }
 
     response
-}
-
-pub struct EffectParam<'a> {
-    pub name: &'a str,
-    pub value: &'a mut f32,
-    pub range: std::ops::RangeInclusive<f32>,
-}
-
-/// Renders a rounded effect card with a title, a row of dials, and an action button.
-/// Returns true if the "Add to Chain" button was clicked.
-pub fn effect_card(
-    ui: &mut egui::Ui,
-    title: &str,
-    params: &mut [EffectParam<'_>],
-    button_text: &str,
-) -> bool {
-    let mut clicked = false;
-
-    // Create a styled rounded box frame
-    egui::Frame::group(ui.style())
-        .rounding(8.0)
-        .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(60)))
-        .fill(ui.visuals().faint_bg_color)
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.add_space(4.0);
-                ui.strong(title);
-                ui.add_space(8.0);
-
-                // Lay out all parameter dials horizontally inside the card
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 16.0;
-                    for param in params {
-                        ui.vertical(|ui| {
-                            ui.label(param.name);
-                            ui.add_space(2.0);
-                            rotary_dial(ui, param.value, param.range.clone());
-                        });
-                    }
-                });
-
-                ui.add_space(10.0);
-                if ui.button(button_text).clicked() {
-                    clicked = true;
-                }
-                ui.add_space(4.0);
-            });
-        });
-
-    clicked
 }
 
 pub fn audio_meter(
@@ -290,6 +271,20 @@ pub fn channel_strip_ui<FStop, FStart, FDisable>(
 
                     ui.add_space(4.0);
 
+                    let image_asset = if is_aux {
+                        egui::Image::new(egui::include_image!("../assets/speaker.svg"))
+                    } else {
+                        egui::Image::new(egui::include_image!("../assets/microphone.svg"))
+                    };
+
+                    let tinted_image = image_asset
+                        .tint(*accent_color)
+                        .max_size(egui::vec2(16.0, 16.0));
+
+                    ui.add(tinted_image);
+
+                    ui.add_space(4.0);
+
                     // Safe text input for channel name
                     let remaining_width = ui.available_width();
                     if remaining_width > 10.0 {
@@ -299,19 +294,33 @@ pub fn channel_strip_ui<FStop, FStart, FDisable>(
                                 .frame(false)
                         );
                     }
+                    
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if is_aux {
+                            if ui.button("Disable").clicked() {
+                                on_disable();
+                            }
+                        }
+                    });
                 });
 
                 if is_aux {
                     // Safely unpack input_devices if it's present (Some)
                     if let Some(devices) = &input_devices {
                         ui.horizontal(|ui| {
-                            ui.label("Device:");
                             let name_guard = slot.strip.name.lock().unwrap();
                             let has_stream = slot.stream.is_some();
-                            let current_text = if has_stream {
-                                name_guard.as_ref()
+                            let current_text: String = if has_stream {
+                                let trimmed = name_guard.as_ref().trim();
+                                let mut chars = trimmed.chars();
+                                let prefix: String = chars.by_ref().take(15).collect();
+                                if chars.next().is_some() {
+                                    format!("{prefix}...")
+                                } else {
+                                    prefix
+                                }
                             } else {
-                                "Select device to start..."
+                                "No Device...".to_string()
                             };
                             
                             // Aux slots: Show ComboBox to select device
@@ -327,7 +336,13 @@ pub fn channel_strip_ui<FStop, FStart, FDisable>(
                                 });
 
                             if has_stream {
-                                if ui.button("Stop").clicked() {
+                                let stop_icon = egui::Image::new(egui::include_image!("../assets/stop.svg"));
+
+                                let response = icon_button(ui, stop_icon, egui::vec2(24.0, 24.0), 6.0, None);
+
+                                response.clone().on_hover_text("Stop Channel");
+
+                                if response.clicked() {
                                     on_stop();
                                 }
                             }
@@ -336,352 +351,376 @@ pub fn channel_strip_ui<FStop, FStart, FDisable>(
                 }
 
                 ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
                 
-                if is_aux {
-                    if ui.button("Disable").clicked() {
-                        on_disable();
-                    }
-                }
+                horizontal_line(ui, *accent_color, 2.0, None, 1.0);
+
+                ui.add_space(4.0);
+
+                ui.horizontal(|ui| {
+                    let strip = &slot.strip;
+                    effect_rack_ui(ui, index, accent_color, strip, config);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+
+                        ui.add_space(30.0);
+
+                        let viz_consumer = &slot.viz_consumer;
+                        audio_meter(
+                            ui, 
+                            &viz_consumer, 
+                            meter_level, 
+                            egui::vec2(20.0, 120.0),
+                            true
+                        );
+                    });
+
+                });
+
+                ui.add_space(8.0);
+                horizontal_line(ui, *accent_color, 2.0, None, 1.0);
+                ui.add_space(4.0);
 
                 // 2. Mute / Solo Toggle Buttons
                 ui.horizontal(|ui| {
-                    
+
+                    // 3. Vertical Volume Fader
+                    let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
+                                            
+                    if rotary_dial(ui, &mut strip_vol, 0.0..=2.0).changed() {
+                        slot.strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
+                    }
+
                     let mut muted = slot.strip.muted.load(std::sync::atomic::Ordering::Relaxed);
-                    if ui.checkbox(&mut muted, "Mute").changed() {
+
+                    let mute_off = egui::Image::new(egui::include_image!("../assets/speaker-sound.svg"));
+                    let mute_on  = Some(egui::Image::new(egui::include_image!("../assets/speaker-mute.svg")));
+
+                    let response = icon_toggle_button(
+                        ui,
+                        &mut muted,
+                        mute_off,
+                        mute_on,
+                        egui::vec2(24.0, 24.0),
+                        6.0,
+                        None,
+                        Some(egui::Color32::from_rgb(239, 68, 68)),
+                        None
+                    );
+
+                    // Optional tooltip: Check if a tooltip message should be displayed on hover
+                    let tooltip_text = if muted { "Unmute Microphone" } else { "Mute Microphone" };
+                    response.clone().on_hover_text(tooltip_text);
+
+                    if response.clicked() {
                         slot.strip.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
                     }
 
-                    ui.horizontal(|ui| {
-                        ui.label("Routing:");
+                    vertical_line(ui, *accent_color, 2.0, None, 1.0);                    
+
+                    ui.vertical(|ui| {
                         let mut send_master = slot.strip.send_to_master.load(std::sync::atomic::Ordering::Relaxed);
-                        if ui.checkbox(&mut send_master, "Master").changed() {
+
+                        let master_image = egui::Image::new(egui::include_image!("../assets/out.svg"));
+
+                        let response = icon_toggle_button(
+                            ui,
+                            &mut send_master,
+                            master_image,
+                            None,
+                            egui::vec2(24.0, 24.0),
+                            6.0,
+                            None,
+                            Some(*accent_color),
+                            Some(true),
+                        );
+
+                        response.clone().on_hover_text("Send to Master");
+
+                        if response.clicked() {
                             slot.strip.set_send_to_master(send_master);
                         }
 
                         ui.add_space(10.0);
 
                         let mut send_monitor = slot.strip.send_to_monitor.load(std::sync::atomic::Ordering::Relaxed);
-                        if ui.checkbox(&mut send_monitor, "Monitor").changed() {
+
+                        let monitor_image = egui::Image::new(egui::include_image!("../assets/headphone.svg"));
+
+                        let response = icon_toggle_button(
+                            ui,
+                            &mut send_monitor,
+                            monitor_image,
+                            None,
+                            egui::vec2(24.0, 24.0),
+                            6.0,
+                            None,
+                            Some(*accent_color),
+                            Some(true),
+                        );
+
+                        response.clone().on_hover_text("Send to Monitor");
+
+                        if response.clicked() {
                             slot.strip.set_send_to_monitor(send_monitor);
                         }
                     });
                 });
-
-                ui.add_space(8.0);
-
-                let viz_consumer = &slot.viz_consumer;
-                audio_meter(
-                    ui, 
-                    &viz_consumer, 
-                    meter_level, 
-                    egui::vec2(120.0, 14.0),
-                    true
-                );
-
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(4.0);
-
-                // 3. Vertical Volume Fader
-                let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
-                                        
-                if rotary_dial(ui, &mut strip_vol, 0.0..=2.0).changed() {
-                    slot.strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
-                }
-
-                ui.add_space(8.0);
-
-                let strip = &slot.strip;
-                let effect_names = strip.get_effect_names();
-                
-                // Vertical Effect Rack Component
-                effect_rack_ui(ui, index, strip, config);
-
-                ui.add_space(4.0);
             });
         });
 }
 
-// Put this helper function either in your elements.rs or right above your UI code
-fn render_color_picker_popup(
-    ui: &mut egui::Ui,
-    index: usize,
-    accent_color: &mut egui::Color32,
-) {
-    let color_popup_id = ui.make_persistent_id(format!("color_popup_{}", index));
-
-    let (rect, mut response) = ui.allocate_exact_size(
-        egui::vec2(4.0, 18.0), 
-        egui::Sense::click()
-    );
-
-    // Paint the accent color onto that strip
-    ui.painter().rect_filled(rect, 2.0, *accent_color);
-
-    // FIX: Reassign response so ownership is preserved for checking clicks and position later
-    response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-
-    // Toggle the color popup when the accent strip badge is clicked
-    if response.clicked() {
-        ui.memory_mut(|mem| mem.toggle_popup(color_popup_id));
+fn get_effect_icon_path(effect_name: &str) -> &'static str {
+    match effect_name.to_lowercase().as_str() {
+        "gain" => "../assets/effects/gain.svg",
+        "limiter" => "../assets/effects/limiter.svg",
+        "delay" => "../assets/effects/delay.svg",
+        "lowpass" => "../assets/effects/lowpass.svg",
+        "highpass" => "../assets/effects/highpass.svg",
+        "dc offset" | "dc" => "../assets/effects/dc.svg",
+        "varispeed" => "../assets/effects/varispeed.svg",
+        "ringmod" | "ring mod" => "../assets/effects/ringmod.svg",
+        "bitcrusher" => "../assets/effects/bitcrusher.svg",
+        "tremolo" => "../assets/effects/tremolo.svg",
+        "distortion" => "../assets/effects/distortion.svg",
+        _ => "../assets/effects/default_effect.svg", // Fallback icon if needed
     }
-
-    // Render the color popout menu using your custom Area + Frame style
-    if ui.memory(|mem| mem.is_popup_open(color_popup_id)) {
-        // This now works because `response` wasn't permanently consumed!
-        let popup_pos = response.rect.left_bottom();
-        
-        egui::Area::new(color_popup_id)
-            .order(egui::Order::Foreground)
-            .fixed_pos(popup_pos)
-            .show(ui.ctx(), |ui| {
-                let frame_response = egui::Frame::default()
-                    .fill(egui::Color32::from_rgb(24, 24, 27)) // Zinc 900
-                    .rounding(8.0)
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(63, 63, 70))) // Zinc 700 border
-                    .inner_margin(8.0)
-                    .shadow(egui::Shadow {
-                        offset: egui::vec2(0.0, 4.0),
-                        blur: 8.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(100),
-                    })
-                    .show(ui, |ui| {
-                        // Lock width to 110.0 to match your channel strip and prevent layout panics
-                        ui.set_width(110.0);
-                        ui.add_space(4.0);
-
-                        egui::color_picker::color_picker_color32(
-                            ui,
-                            accent_color,
-                            egui::color_picker::Alpha::Opaque,
-                        );
-
-                        ui.add_space(4.0);
-                    });
-
-                // Handle closing when clicking outside the badge or popup frame
-                if ui.input(|i| i.pointer.any_pressed()) {
-                    if let Some(pointer_pos) = ui.input(|i| i.pointer.interact_pos()) {
-                        let clicked_badge = response.rect.contains(pointer_pos);
-                        let clicked_popup = frame_response.response.rect.contains(pointer_pos);
-                        if !clicked_badge && !clicked_popup {
-                            ui.memory_mut(|mem| mem.close_popup());
-                        }
-                    }
-                }
-            });
-    }
-}
-
-pub struct EffectSlot {
-    pub name: String,
-    pub enabled: bool,
-    pub param_value: f32,
-    pub show_settings: bool
 }
 
 pub fn effect_rack_ui(
     ui: &mut egui::Ui,
     index: usize,
+    accent_color: &mut egui::Color32,
     strip: &ChannelStrip,
     config: &mut EffectConfigState,
 ) {
-    ui.label(
-        egui::RichText::new("EFFECTS")
-            .size(9.0)
-            .strong()
-            .color(egui::Color32::from_rgb(113, 113, 122))
-    );
-    
-    ui.add_space(2.0);
-
-    // Enumerate actions we want to perform after the UI loop drops its locks
-    enum RackAction {
-        Add(Box<dyn AudioEffect>),
-        Remove(usize),
-        Clear,
-    }
-    let mut pending_action: Option<RackAction> = None;
-
-    // 1. Render Scroll Area & UI controls (Lock is strictly scoped inside here)
-    egui::ScrollArea::vertical()
-        .max_height(75.0)
-        .id_salt(format!("effect_rack_scroll_{}", index))
+    egui::Frame::none() // or egui::Frame::group(ui.style()) for theme-aware styling
+        .rounding(8.0) // Adjust the corner radius as needed
+        .stroke(egui::Stroke::new(1.0, *accent_color)) // Border color and width
+        .inner_margin(8.0) // Optional: padding inside the border
         .show(ui, |ui| {
+            ui.set_width(50.0);
+            ui.set_height(120.0);
+
             ui.vertical(|ui| {
-                // Safely scope the lock so it drops immediately after iteration
-                if let Ok(mut fx_list) = strip.effects.lock() {
-                    for (fx_idx, effect) in fx_list.iter_mut().enumerate() {
-                        let popup_id = ui.make_persistent_id(format!("fx_popup_{}_{}", index, fx_idx));
-                        
-                        ui.horizontal(|ui| {
-                            // Style a button to look like a badge
-                            let badge_button = egui::Button::new(effect.name())
-                                .rounding(6.0)
-                                .fill(ui.visuals().code_bg_color);
-                            
-                            let response = ui.add(badge_button);
-                            
-                            // Toggle the popup state when the badge is clicked
-                            if response.clicked() {
-                                ui.memory_mut(|mem| mem.toggle_popup(popup_id));
-                            }
+                ui.label(
+                    egui::RichText::new("EFFECTS")
+                        .size(9.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(113, 113, 122))
+                );
+                
+                ui.add_space(2.0);
 
-                            // Check if this popup is open, then render via Area + Frame directly
-                            if ui.memory(|mem| mem.is_popup_open(popup_id)) {
-                                let popup_pos = response.rect.left_bottom();
-                                
-                                egui::Area::new(popup_id)
-                                    .order(egui::Order::Foreground)
-                                    .fixed_pos(popup_pos)
-                                    .show(ui.ctx(), |ui| {
-                                        // Your custom Frame is now the sole container for the popout menu
-                                        let frame_response = egui::Frame::popup(ui.style())
-                                            .fill(egui::Color32::from_rgb(30, 32, 38)) // Custom background
-                                            .rounding(8.0)                              // Custom corners
-                                            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 65, 75))) // Custom border
-                                            .inner_margin(12.0)                         // Padding
-                                            .show(ui, |ui| {
-                                                ui.set_min_width(110.0);
-                                                ui.add_space(4.0);
+                // Enumerate actions we want to perform after the UI loop drops its locks
+                enum RackAction {
+                    Add(Box<dyn AudioEffect>),
+                    Remove(usize),
+                    Clear,
+                }
+                let mut pending_action: Option<RackAction> = None;
 
-                                                // --- RENDER CONTROLS ---
-                                                if let Some(gain_fx) = effect.as_any_mut().downcast_mut::<GainEffect>() {
-                                                    ui.add(egui::Slider::new(&mut gain_fx.gain, 0.0..=4.0).text("Gain"));
-                                                } 
-                                                else if let Some(delay_fx) = effect.as_any_mut().downcast_mut::<DelayEffect>() {
-                                                    ui.add(egui::Slider::new(&mut delay_fx.delay_ms, 10.0..=2000.0).text("Time (ms)"));
-                                                    ui.add(egui::Slider::new(&mut delay_fx.feedback, 0.0..=0.95).text("Feedback"));
-                                                    ui.add(egui::Slider::new(&mut delay_fx.mix, 0.0..=1.0).text("Mix"));
-                                                }
-                                                else if let Some(limiter_fx) = effect.as_any_mut().downcast_mut::<LimiterEffect>() {
-                                                    ui.add(egui::Slider::new(&mut limiter_fx.threshold, 0.1..=1.0).text("Threshold"));
-                                                }
-                                                // Add other effect downcasts here...
-                                                
-                                                ui.add_space(4.0);
-                                            });
+                // 1. Render Scroll Area & UI controls (Lock is strictly scoped inside here)
+                egui::ScrollArea::vertical()
+                    .max_height(75.0)
+                    .id_salt(format!("effect_rack_scroll_{}", index))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            // Safely scope the lock so it drops immediately after iteration
+                            if let Ok(mut fx_list) = strip.effects.lock() {
+                                for (fx_idx, effect) in fx_list.iter_mut().enumerate() {
+                                    let popup_id = ui.make_persistent_id(format!("fx_popup_{}_{}", index, fx_idx));
+                                    
+                                    ui.horizontal(|ui| {
+                                        let icon_path = get_effect_icon_path(effect.name());
 
-                                        // Handle closing when clicking outside the badge or the popup frame
-                                        if ui.input(|i| i.pointer.any_pressed()) {
-                                            if let Some(pointer_pos) = ui.input(|i| i.pointer.interact_pos()) {
-                                                let clicked_badge = response.rect.contains(pointer_pos);
-                                                let clicked_popup = frame_response.response.rect.contains(pointer_pos);
-                                                if !clicked_badge && !clicked_popup {
-                                                    ui.memory_mut(|mem| mem.close_popup());
-                                                }
+                                        // 2. Create the image dynamically (using a match or hardcoded paths per branch if include_image! requires static literals)
+                                        // Note: Since egui::include_image! requires a static string literal, you can match directly:
+                                        let effect_image = match icon_path {
+                                            "../assets/effects/gain.svg" => egui::Image::new(egui::include_image!("../assets/effects/gain.svg")),
+                                            "../assets/effects/limiter.svg" => egui::Image::new(egui::include_image!("../assets/effects/limiter.svg")),
+                                            "../assets/effects/delay.svg" => egui::Image::new(egui::include_image!("../assets/effects/delay.svg")),
+                                            "../assets/effects/lowpass.svg" => egui::Image::new(egui::include_image!("../assets/effects/lowpass.svg")),
+                                            "../assets/effects/highpass.svg" => egui::Image::new(egui::include_image!("../assets/effects/highpass.svg")),
+                                            "../assets/effects/dc.svg" => egui::Image::new(egui::include_image!("../assets/effects/dc.svg")),
+                                            "../assets/effects/varispeed.svg" => egui::Image::new(egui::include_image!("../assets/effects/varispeed.svg")),
+                                            "../assets/effects/ringmod.svg" => egui::Image::new(egui::include_image!("../assets/effects/ringmod.svg")),
+                                            "../assets/effects/bitcrusher.svg" => egui::Image::new(egui::include_image!("../assets/effects/bitcrusher.svg")),
+                                            "../assets/effects/tremolo.svg" => egui::Image::new(egui::include_image!("../assets/effects/tremolo.svg")),
+                                            "../assets/effects/distortion.svg" => egui::Image::new(egui::include_image!("../assets/effects/distortion.svg")),
+                                            _ => egui::Image::new(egui::include_image!("../assets/effects/default_effect.svg")),
+                                        };
+
+                                        // 3. Render your reusable icon button in place of the text badge!
+                                        let response = icon_button(ui, effect_image, egui::vec2(18.0, 18.0), 6.0, Some(*accent_color));
+
+                                        // Optional: Add a helpful tooltip showing the effect name on hover
+                                        let response = response.on_hover_text(effect.name());
+
+                                        // Notice `set_min_width(110.0)` so multi-slider popouts (like Delay) can expand
+                                        let config = PopoutConfig {
+                                            width: None,
+                                            ..Default::default()
+                                        };
+
+                                        render_popout(ui, ("fx_popup", index, fx_idx), &response, config, |popup_ui| {
+                                            popup_ui.set_min_width(110.0);
+                                            popup_ui.add_space(4.0);
+
+                                            // --- RENDER CONTROLS ---
+                                            if let Some(gain_fx) = effect.as_any_mut().downcast_mut::<GainEffect>() {
+                                                popup_ui.add(egui::Slider::new(&mut gain_fx.gain, 0.0..=4.0).text("Gain"));
+                                            } else if let Some(delay_fx) = effect.as_any_mut().downcast_mut::<DelayEffect>() {
+                                                popup_ui.add(egui::Slider::new(&mut delay_fx.delay_ms, 10.0..=2000.0).text("Time (ms)"));
+                                                popup_ui.add(egui::Slider::new(&mut delay_fx.feedback, 0.0..=0.95).text("Feedback"));
+                                                popup_ui.add(egui::Slider::new(&mut delay_fx.mix, 0.0..=1.0).text("Mix"));
+                                            } else if let Some(limiter_fx) = effect.as_any_mut().downcast_mut::<LimiterEffect>() {
+                                                popup_ui.add(egui::Slider::new(&mut limiter_fx.threshold, 0.1..=1.0).text("Threshold"));
                                             }
-                                        }
+                                            // Add other effect downcasts here...
+
+                                            popup_ui.add_space(4.0);
+
+                                            if popup_ui.small_button("❌").clicked() {
+                                                pending_action = Some(RackAction::Remove(fx_idx));
+                                            }
+                                        });
+
+                                        ui.add_space(10.0);
+                                        
                                     });
-                            }
 
-                            // Remove button aligned to the right
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("❌").clicked() {
-                                    pending_action = Some(RackAction::Remove(fx_idx));
+                                    ui.add_space(4.0);
                                 }
-                            });
+                            }
                         });
+                    });
 
-                        ui.add_space(4.0);
+                ui.add_space(4.0);
+
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::BOTTOM), |ui| {                    
+                    let plus_icon = egui::Image::new(egui::include_image!("../assets/plus.svg"));
+                    
+                    let trigger_response = icon_button(ui, plus_icon, egui::vec2(24.0, 24.0), 6.0, None);
+
+                    trigger_response.clone().on_hover_text("Add Effect");
+
+                    let config_popout = PopoutConfig {
+                        width: Some(170.0),
+                        ..Default::default()
+                    };
+
+                    render_popout(
+                        ui,
+                        ("add_fx_popout", index),
+                        &trigger_response,
+                        config_popout,
+                        |popup_ui| {
+                            let all_types = [
+                                EffectTypeSelection::Gain,
+                                EffectTypeSelection::Limiter,
+                                EffectTypeSelection::LowPass,
+                                EffectTypeSelection::HighPass,
+                                EffectTypeSelection::Dc,
+                                EffectTypeSelection::Delay,
+                                EffectTypeSelection::Varispeed,
+                                EffectTypeSelection::RingMod,
+                                EffectTypeSelection::Bitcrusher,
+                                EffectTypeSelection::Tremolo,
+                                EffectTypeSelection::Distortion,
+                            ];
+
+                            egui::ScrollArea::vertical()
+                                .max_height(200.0)
+                                .show(popup_ui, |scroll_ui| {
+                                    for t in all_types {
+                                        let row_size = egui::vec2(scroll_ui.available_width(), 26.0);
+                                        let (rect, response) = scroll_ui.allocate_exact_size(row_size, egui::Sense::click());
+                                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                        let is_hovered = response.hovered();
+                                        let is_selected = config.selected_type == t;
+
+                                        // Explicit hover fill state (takes priority while hovered, falls back to selected or transparent)
+                                        let (fill_color, text_color) = if is_hovered {
+                                            (
+                                                egui::Color32::from_rgb(63, 63, 70), // Zinc 700 hover fill
+                                                egui::Color32::WHITE,
+                                            )
+                                        } else if is_selected {
+                                            (
+                                                egui::Color32::from_rgb(39, 39, 42), // Zinc 800 selected fill
+                                                egui::Color32::from_rgb(244, 244, 245),
+                                            )
+                                        } else {
+                                            (
+                                                egui::Color32::TRANSPARENT,
+                                                egui::Color32::from_rgb(161, 161, 170), // Zinc 400 default text
+                                            )
+                                        };
+
+                                        scroll_ui.painter().rect_filled(rect, 6.0, fill_color);
+
+                                        let display_text = t.name().to_string();
+
+                                        scroll_ui.painter().text(
+                                            rect.left_center() + egui::vec2(10.0, 0.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            display_text,
+                                            egui::FontId::proportional(13.0),
+                                            text_color,
+                                        );
+
+                                        if response.clicked() {
+                                            config.selected_type = t;
+
+                                            let new_effect: Box<dyn AudioEffect> = match t {
+                                                EffectTypeSelection::Gain => Box::new(GainEffect::new(config.gain_val)),
+                                                EffectTypeSelection::Limiter => Box::new(LimiterEffect::new(config.limiter_val)),
+                                                EffectTypeSelection::LowPass => Box::new(LowPassFilter::new(config.cutoff_val)),
+                                                EffectTypeSelection::HighPass => Box::new(HighPassFilter::new(config.cutoff_val)),
+                                                EffectTypeSelection::Dc => Box::new(DcOffsetRemover::new()),
+                                                EffectTypeSelection::Delay => Box::new(DelayEffect::new(config.delay_ms, config.delay_fb, config.delay_mix)),
+                                                EffectTypeSelection::Varispeed => Box::new(VarispeedEffect::new(config.speed_val)),
+                                                EffectTypeSelection::RingMod => Box::new(RingModulator::new(config.freq_val)),
+                                                EffectTypeSelection::Bitcrusher => Box::new(BitcrusherEffect::new(config.bits_val, config.downsample_val)),
+                                                EffectTypeSelection::Tremolo => Box::new(TremoloEffect::new(config.tremolo_rate, config.tremolo_depth)),
+                                                EffectTypeSelection::Distortion => Box::new(DistortionEffect::new(config.distortion_drive)),
+                                            };
+                                            pending_action = Some(RackAction::Add(new_effect));
+                                            scroll_ui.ctx().memory_mut(|mem| mem.close_popup());
+                                        }
+                                    }
+                                });
+                        },
+                    );
+
+                    if strip.effects.lock().unwrap().len() > 0 {
+                        let trash_icon = egui::Image::new(egui::include_image!("../assets/trash.svg"));
+
+                        let response = icon_button(ui, trash_icon, egui::vec2(24.0, 24.0), 6.0, None);
+
+                        response.clone().on_hover_text("Clear All Effects");
+
+                        if response.clicked() {
+                            pending_action = Some(RackAction::Clear);
+                        }
                     }
-                }
+
+                    // 3. Execute the pending action safely AFTER all UI drawing and locks are fully released
+                    if let Some(action) = pending_action {
+                        if let Ok(mut fx_list) = strip.effects.lock() {
+                            match action {
+                                RackAction::Add(fx) => fx_list.push(fx),
+                                RackAction::Remove(idx) => {
+                                    if idx < fx_list.len() {
+                                        fx_list.remove(idx);
+                                    }
+                                }
+                                RackAction::Clear => fx_list.clear(),
+                            }
+                        }
+                    }
+                });            
             });
-        });
-
-    ui.add_space(4.0);
-
-    // 2. ComboBox and Add Button
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt(format!("fx_type_combo_{}", index))
-            .selected_text(config.selected_type.name())
-            .show_ui(ui, |ui| {
-                let all_types = [
-                    EffectTypeSelection::Gain,
-                    EffectTypeSelection::Limiter,
-                    EffectTypeSelection::LowPass,
-                    EffectTypeSelection::HighPass,
-                    EffectTypeSelection::Dc,
-                    EffectTypeSelection::Delay,
-                    EffectTypeSelection::Varispeed,
-                    EffectTypeSelection::RingMod,
-                    EffectTypeSelection::Bitcrusher,
-                    EffectTypeSelection::Tremolo,
-                    EffectTypeSelection::Distortion,
-                ];
-                for t in all_types {
-                    ui.selectable_value(&mut config.selected_type, t, t.name());
-                }
-            });
-
-        ui.add_space(4.0);
-
-        if ui.button("➕").clicked() {
-            let new_effect: Box<dyn AudioEffect> = match config.selected_type {
-                EffectTypeSelection::Gain => Box::new(GainEffect::new(config.gain_val)),
-                EffectTypeSelection::Limiter => Box::new(LimiterEffect::new(config.limiter_val)),
-                EffectTypeSelection::LowPass => Box::new(LowPassFilter::new(config.cutoff_val)),
-                EffectTypeSelection::HighPass => Box::new(HighPassFilter::new(config.cutoff_val)),
-                EffectTypeSelection::Dc => Box::new(DcOffsetRemover::new()),
-                EffectTypeSelection::Delay => Box::new(DelayEffect::new(config.delay_ms, config.delay_fb, config.delay_mix)),
-                EffectTypeSelection::Varispeed => Box::new(VarispeedEffect::new(config.speed_val)),
-                EffectTypeSelection::RingMod => Box::new(RingModulator::new(config.freq_val)),
-                EffectTypeSelection::Bitcrusher => Box::new(BitcrusherEffect::new(config.bits_val, config.downsample_val)),
-                EffectTypeSelection::Tremolo => Box::new(TremoloEffect::new(config.tremolo_rate, config.tremolo_depth)),
-                EffectTypeSelection::Distortion => Box::new(DistortionEffect::new(config.distortion_drive)),
-            };
-            pending_action = Some(RackAction::Add(new_effect));
-        }
     });
-
-    if ui.button("Clear All Effects").clicked() {
-        pending_action = Some(RackAction::Clear);
-    }
-
-    // 3. Execute the pending action safely AFTER all UI drawing and locks are fully released
-    if let Some(action) = pending_action {
-        if let Ok(mut fx_list) = strip.effects.lock() {
-            match action {
-                RackAction::Add(fx) => fx_list.push(fx),
-                RackAction::Remove(idx) => {
-                    if idx < fx_list.len() {
-                        fx_list.remove(idx);
-                    }
-                }
-                RackAction::Clear => fx_list.clear(),
-            }
-        }
-    }
-}
-
-pub fn radio_select<T: PartialEq + Clone>(
-    ui: &mut egui::Ui,
-    id_source: impl std::hash::Hash,
-    current_value: &mut T,
-    options: &[(T, String)], // Pairs of (Value, Display Label)
-) -> bool {
-    let mut changed = false;
-
-    // Find the label for the currently selected value to display on the button
-    let current_label = options
-        .iter()
-        .find(|(val, _)| val == current_value)
-        .map(|(_, label)| label.as_str())
-        .unwrap_or("Select...");
-
-    egui::ComboBox::from_id_source(id_source)
-        .selected_text(current_label)
-        .show_ui(ui, |ui| {
-            for (val, label) in options {
-                let response = ui.radio_value(current_value, val.clone(), label);
-                if response.changed() {
-                    changed = true;
-                }
-            }
-        });
-
-    changed
 }

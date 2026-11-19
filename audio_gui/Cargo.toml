@@ -9,4 +9,5 @@ cpal = "0.15.3"
 ringbuf = "0.3.3"
 eframe = "0.29"
 egui = "0.29"
+egui_extras = { version = "0.29", features = ["all_loaders", "svg"] }
 anyhow = "1.0"
