@@ -5,6 +5,7 @@ use audio_core::{ChannelSlot, ChannelStrip, GainEffect, LimiterEffect, LowPassFi
     BitcrusherEffect, TremoloEffect, EffectConfigState, EffectTypeSelection, AudioEffect,
 };
 
+use crate::theme::{app_theme};
 use crate::ui::{PopoutConfig, render_popout, horizontal_line, vertical_line, icon_button, icon_toggle_button};
 
 fn render_color_picker_popup(
@@ -19,6 +20,7 @@ fn render_color_picker_popup(
 
     ui.painter().rect_filled(rect, 2.0, *accent_color);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.clone().on_hover_text("Change Channel Color");
 
     let config = PopoutConfig {
         width: Some(110.0),
@@ -36,9 +38,16 @@ fn render_color_picker_popup(
     });
 }
 
-pub fn rotary_dial(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
+pub fn rotary_dial(
+    ui: &mut egui::Ui, 
+    value: &mut f32, 
+    range: std::ops::RangeInclusive<f32>,
+    color: Option<egui::Color32>,
+) -> egui::Response {
     let desired_size = egui::Vec2::splat(55.0); // Slightly increased size to fit text comfortably
     let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::drag());
+    
+    let theme = app_theme(ui.ctx());
 
     // Change cursor icon to left/right resize on hover
     let mut response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
@@ -57,7 +66,7 @@ pub fn rotary_dial(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInc
         let painter = ui.painter();
 
         // 1. Draw outer dial circle & track
-        painter.circle_filled(center, radius, egui::Color32::from_gray(40));
+        painter.circle_filled(center, radius, theme.card_fill);
         painter.circle_stroke(center, radius, egui::Stroke::new(2.0, egui::Color32::from_gray(100)));
 
         // 2. Calculate indicator line angle (from 135° to 405°)
@@ -67,7 +76,13 @@ pub fn rotary_dial(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInc
 
         // Draw indicator line pointing to current position
         let tip = center + egui::Vec2::new(angle.cos(), angle.sin()) * radius;
-        painter.line_segment([center, tip], egui::Stroke::new(2.5, egui::Color32::LIGHT_BLUE));
+     
+        let line_color = match color {
+            Some(c) => c,
+            None => egui::Color32::LIGHT_BLUE,
+        };
+
+        painter.line_segment([center, tip], egui::Stroke::new(2.5, line_color));
 
         // 3. Draw current value in the center
         let val_text = format!("{:.1}", *value);
@@ -77,7 +92,7 @@ pub fn rotary_dial(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInc
             egui::Align2::CENTER_CENTER,
             val_text,
             egui::FontId::proportional(11.0),
-            egui::Color32::WHITE,
+            theme.text_primary,
         );
 
         // 4. Draw Min and Max values at the bottom corners
@@ -110,8 +125,11 @@ pub fn audio_meter(
     meter_state: &mut (f32, f32), // (active_level, peak_level)
     size: egui::Vec2,
     vertical: bool,
+    border_color: egui::Color32,
 ) {
     let (active_level, peak_level) = meter_state;
+
+    let theme = app_theme(ui.ctx());
 
     // 1. Drain the ring buffer and compute both RMS and Peak for this frame
     let mut frame_peak = 0.0f32;
@@ -135,20 +153,20 @@ pub fn audio_meter(
         0.0
     };
 
-    let target_rms = (frame_rms * 2.0).clamp(0.0, 1.0); // Boost RMS slightly for visual weight
+    let target_rms = (frame_rms * 2.0).clamp(0.0, 1.0);
     let target_peak = frame_peak.clamp(0.0, 1.0);
 
-    // 2. Apply ballistics (Active body decays smoothly; Peak hangs briefly then falls)
+    // 2. Apply ballistics
     if target_rms > *active_level {
-        *active_level = target_rms; // Instant attack for active sound
+        *active_level = target_rms;
     } else {
-        *active_level += (target_rms - *active_level) * 0.3; // Smooth decay for body
+        *active_level += (target_rms - *active_level) * 0.3;
     }
 
     if target_peak > *peak_level {
-        *peak_level = target_peak; // Instant snap to new peaks
+        *peak_level = target_peak;
     } else {
-        *peak_level += (target_peak - *peak_level) * 0.15; // Slower, floating decay for peaks
+        *peak_level += (target_peak - *peak_level) * 0.15;
     }
 
     // 3. Allocate layout space and paint
@@ -157,80 +175,74 @@ pub fn audio_meter(
     if rect.is_positive() {
         let painter = ui.painter_at(rect);
 
-        // Background track (Dark console charcoal)
-        painter.rect_filled(rect, 3.0, egui::Color32::from_rgb(25, 25, 30));
+        // Background track
+        painter.rect_filled(rect, 3.0, theme.card_fill);
 
-        let color = if *active_level < 0.25 {
+        let meter_color = if *active_level < 0.25 {
             egui::Color32::from_rgb(46, 204, 113) // Green
         } else if *active_level < 0.707 {
             egui::Color32::from_rgb(241, 196, 15) // Yellow
         } else {
-            egui::Color32::from_rgb(231, 76, 60)  // Red
+            egui::Color32::from_rgb(231, 76, 60) // Red
         };
 
         if vertical {
-            // Vertical Fill (Bottom up)
             if *active_level > 0.001 {
                 let fill_height = rect.height() * *active_level;
                 let mut fill_rect = rect;
                 fill_rect.min.y = rect.max.y - fill_height;
-                painter.rect_filled(fill_rect, 3.0, color);
+                painter.rect_filled(fill_rect, 3.0, meter_color);
             }
 
-            // Peak Indicator Line (Horizontal across width)
             if *peak_level > 0.01 {
                 let peak_y = rect.max.y - (rect.height() * *peak_level).min(rect.height());
                 painter.line_segment(
                     [egui::pos2(rect.min.x, peak_y), egui::pos2(rect.max.x, peak_y)],
-                    egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 255, 255))
+                    egui::Stroke::new(1.5, theme.text_primary),
                 );
             }
 
-            // Studio dB Tick Marks (Left edge)
             let db_ticks = [(-20.0, 0.1), (-12.0, 0.251), (-6.0, 0.5), (-3.0, 0.707), (0.0, 1.0)];
             for (_, fraction) in db_ticks {
                 let tick_y = rect.max.y - rect.height() * fraction;
                 painter.line_segment(
                     [egui::pos2(rect.min.x, tick_y), egui::pos2(rect.min.x + 4.0, tick_y)],
-                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 100))
+                    egui::Stroke::new(1.0, theme.text_muted),
                 );
             }
         } else {
-            // Horizontal Fill (Left to right)
             if *active_level > 0.001 {
                 let fill_width = rect.width() * *active_level;
                 let mut fill_rect = rect;
                 fill_rect.max.x = rect.min.x + fill_width;
-                painter.rect_filled(fill_rect, 3.0, color);
+                painter.rect_filled(fill_rect, 3.0, meter_color);
             }
 
-            // Peak Indicator Line (Vertical across height)
             if *peak_level > 0.01 {
                 let peak_x = rect.min.x + (rect.width() * *peak_level).min(rect.width());
                 painter.line_segment(
                     [egui::pos2(peak_x, rect.min.y), egui::pos2(peak_x, rect.max.y)],
-                    egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 255, 255))
+                    egui::Stroke::new(1.5, theme.text_primary),
                 );
             }
 
-            // Studio dB Tick Marks (Top edge)
             let db_ticks = [(-20.0, 0.1), (-12.0, 0.251), (-6.0, 0.5), (-3.0, 0.707), (0.0, 1.0)];
             for (_, fraction) in db_ticks {
                 let tick_x = rect.min.x + rect.width() * fraction;
                 painter.line_segment(
                     [egui::pos2(tick_x, rect.min.y), egui::pos2(tick_x, rect.min.y + 4.0)],
-                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 100))
+                    egui::Stroke::new(1.0, theme.text_muted),
                 );
             }
         }
 
-        // Outer border frame
-        painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 60, 70)));
+        // Outer border frame uses the passed-in border_color
+        painter.rect_stroke(rect, 3.0, egui::Stroke::new(2.0, border_color));
     }
 }
 
 // Define a reusable struct or just a clean function signature
-pub fn channel_strip_ui<FStop, FStart, FDisable>(
+pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
     ui: &mut egui::Ui,
     name: &mut String,                 // Changed from &str to &mut String
     accent_color: &mut egui::Color32,  // Changed to a mutable reference
@@ -242,15 +254,19 @@ pub fn channel_strip_ui<FStop, FStart, FDisable>(
     input_devices: Option<Vec<String>>,
     mut on_stop: FStop,           
     mut on_start: FStart,
+    mut on_enable: FEnable,
     mut on_disable: FDisable,
 ) where
     FStop: FnMut(),
     FStart: FnMut(String),
+    FEnable: FnMut(),
     FDisable: FnMut(),
 {
+    let theme = app_theme(ui.ctx());
+
     // Custom Frame styling for the card
     egui::Frame::default()
-        .fill(egui::Color32::from_rgb(24, 24, 27)) // Zinc 900
+        .fill(theme.card_fill) // Zinc 900
         .rounding(8.0)
         .stroke(egui::Stroke::new(2.5, *accent_color)) // Zinc 700
         .inner_margin(egui::Margin::symmetric(6.0, 3.0))
@@ -262,7 +278,11 @@ pub fn channel_strip_ui<FStop, FStart, FDisable>(
         })
         .show(ui, |ui| {
             // Fix the width of each channel strip card
-            ui.set_width(110.0);
+            ui.set_width(150.0);
+            ui.set_height(275.0);
+            
+            let is_active = slot.strip.is_enabled();
+            let has_stream = slot.stream.is_some();
 
             ui.vertical(|ui| {
                 // 1. Header with interactive accent strip and text input
@@ -272,199 +292,329 @@ pub fn channel_strip_ui<FStop, FStart, FDisable>(
                     ui.add_space(4.0);
 
                     let image_asset = if is_aux {
-                        egui::Image::new(egui::include_image!("../assets/speaker.svg"))
+                        if has_stream {
+                            egui::Image::new(egui::include_image!("../assets/speaker.svg"))
+                        } else {
+                            egui::Image::new(egui::include_image!("../assets/speaker-none.svg"))
+                        }
                     } else {
                         egui::Image::new(egui::include_image!("../assets/microphone.svg"))
                     };
 
-                    let tinted_image = image_asset
-                        .tint(*accent_color)
-                        .max_size(egui::vec2(16.0, 16.0));
+                    if is_aux {
+                        let response = icon_button(ui, 
+                            image_asset, 
+                            egui::vec2(20.0, 20.0), 
+                            4.0,
+                            0.0,
+                             Some(*accent_color)
+                        );
 
-                    ui.add(tinted_image);
+                        // Optional: Add a helpful tooltip showing the effect name on hover
+                        let response = response.on_hover_text("Change Device");
+
+                        // Notice `set_min_width(110.0)` so multi-slider popouts (like Delay) can expand
+                        let config = PopoutConfig {
+                            width: None,
+                            ..Default::default()
+                        };
+
+                        render_popout(ui, ("device_popup", index), &response, config, |popup_ui| {
+                            popup_ui.set_min_width(110.0);
+                            popup_ui.add_space(4.0);
+
+                            if let Some(devices) = &input_devices {
+                                let (active_name, has_stream) = {
+                                    let name_guard = slot.strip.name.lock().unwrap();
+                                    (name_guard.as_ref().trim().to_string(), slot.stream.is_some())
+                                };
+
+                                let mut pending_start: Option<String> = None;
+                                let mut pending_stop = false;
+
+                                // Optional header showing active device & Stop button
+                                popup_ui.horizontal(|ui| {
+                                    let status_text = if has_stream {
+                                        if active_name.is_empty() {
+                                            "Active Device".to_string()
+                                        } else {
+                                            active_name.clone()
+                                        }
+                                    } else {
+                                        "No Device...".to_string()
+                                    };
+
+                                    ui.label(
+                                        egui::RichText::new(status_text)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(theme.text_primary),
+                                    );
+
+                                    if has_stream {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            let stop_icon =
+                                                egui::Image::new(egui::include_image!("../assets/stop.svg"));
+                                            let stop_resp =
+                                                icon_button(ui, stop_icon, egui::vec2(24.0, 24.0), 4.0, 6.0, None);
+                                            stop_resp.clone().on_hover_text("Stop Channel");
+                                            if stop_resp.clicked() {
+                                                pending_stop = true;
+                                            }
+                                        });
+                                    }
+                                });
+
+                                popup_ui.separator();
+
+                                egui::ScrollArea::vertical()
+                                    .max_height(200.0)
+                                    .show(popup_ui, |scroll_ui| {
+                                        if devices.is_empty() {
+                                            let row_size = egui::vec2(scroll_ui.available_width(), 26.0);
+                                            let (rect, _) =
+                                                scroll_ui.allocate_exact_size(row_size, egui::Sense::hover());
+                                            scroll_ui.painter().text(
+                                                rect.left_center() + egui::vec2(10.0, 0.0),
+                                                egui::Align2::LEFT_CENTER,
+                                                "No input devices found",
+                                                egui::FontId::proportional(13.0),
+                                                theme.text_muted,
+                                            );
+                                        } else {
+                                            for dev in devices {
+                                                let row_size = egui::vec2(scroll_ui.available_width(), 26.0);
+                                                let (rect, row_resp) =
+                                                    scroll_ui.allocate_exact_size(row_size, egui::Sense::click());
+                                                let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                                let is_hovered = row_resp.hovered();
+                                                let is_selected = has_stream && dev.trim() == active_name;
+
+                                                let (fill_color, text_color) = if is_hovered {
+                                                    (
+                                                        theme.row_hover_fill, // Zinc 700 hover fill
+                                                        theme.text_primary,
+                                                    )
+                                                } else if is_selected {
+                                                    (
+                                                        theme.row_selected_fill, // Zinc 800 selected fill
+                                                        theme.text_primary,
+                                                    )
+                                                } else {
+                                                    (
+                                                        egui::Color32::TRANSPARENT,
+                                                        theme.text_muted, // Zinc 400 default text
+                                                    )
+                                                };
+
+                                                scroll_ui.painter().rect_filled(rect, 6.0, fill_color);
+
+                                                scroll_ui.painter().text(
+                                                    rect.left_center() + egui::vec2(10.0, 0.0),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    dev,
+                                                    egui::FontId::proportional(13.0),
+                                                    text_color,
+                                                );
+
+                                                if row_resp.clicked() {
+                                                    pending_start = Some(dev.to_string());
+                                                    scroll_ui.ctx().memory_mut(|mem| mem.close_popup());
+                                                }
+                                            }
+                                        }
+                                    });
+
+                                if pending_stop {
+                                    on_stop();
+                                }
+                                if let Some(dev_name) = pending_start {
+                                    on_start(dev_name);
+                                }
+                            }
+                        });
+                    } else {
+                        let tinted_image = image_asset
+                            .tint(*accent_color)
+                            .max_size(egui::vec2(16.0, 16.0));
+
+                        ui.add(tinted_image);
+                    }                
 
                     ui.add_space(4.0);
 
                     // Safe text input for channel name
-                    let remaining_width = ui.available_width();
-                    if remaining_width > 10.0 {
-                        ui.add(
-                            egui::TextEdit::singleline(name)
-                                .desired_width(remaining_width)
-                                .frame(false)
-                        );
-                    }
+                    ui.add(
+                        egui::TextEdit::singleline(name)
+                            .desired_width(40.0)
+                            .frame(false)
+                    );
                     
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if is_aux {
-                            if ui.button("Disable").clicked() {
-                                on_disable();
-                            }
-                        }
-                    });
-                });
+                            ui.horizontal(|ui| {
+                                let circle_icon = egui::Image::new(egui::include_image!("../assets/circle.svg"));
 
-                if is_aux {
-                    // Safely unpack input_devices if it's present (Some)
-                    if let Some(devices) = &input_devices {
-                        ui.horizontal(|ui| {
-                            let name_guard = slot.strip.name.lock().unwrap();
-                            let has_stream = slot.stream.is_some();
-                            let current_text: String = if has_stream {
-                                let trimmed = name_guard.as_ref().trim();
-                                let mut chars = trimmed.chars();
-                                let prefix: String = chars.by_ref().take(15).collect();
-                                if chars.next().is_some() {
-                                    format!("{prefix}...")
-                                } else {
-                                    prefix
-                                }
-                            } else {
-                                "No Device...".to_string()
-                            };
-                            
-                            // Aux slots: Show ComboBox to select device
-                            egui::ComboBox::from_id_salt(format!("channel_dev_combo_{}", index))
-                                .selected_text(current_text)
-                                .show_ui(ui, |ui| {
-                                    for dev in devices {
-                                        if ui.button(dev).clicked() {
-                                            on_start(dev.to_string());
-                                            
-                                        }
-                                    }
-                                });
+                                let color = if is_active { egui::Color32::from_rgb(52, 235, 91) } else { egui::Color32::from_rgb(239, 68, 68) };
 
-                            if has_stream {
-                                let stop_icon = egui::Image::new(egui::include_image!("../assets/stop.svg"));
+                                let response = icon_button(ui, circle_icon, egui::vec2(20.0, 20.0), 4.0, 3.0, Some(color));
 
-                                let response = icon_button(ui, stop_icon, egui::vec2(24.0, 24.0), 6.0, None);
+                                let hover_text = if is_active { "Disable Channel" } else { "Enable Channel" };
 
-                                response.clone().on_hover_text("Stop Channel");
+                                response.clone().on_hover_text(hover_text);
 
                                 if response.clicked() {
-                                    on_stop();
+                                    if is_active {
+                                        on_disable();
+                                    } else {
+                                        on_enable();
+                                    }
                                 }
+
+                                if has_stream {
+                                    let stop_icon = egui::Image::new(egui::include_image!("../assets/stop.svg"));
+                                    let stop_resp = icon_button(ui, stop_icon, egui::vec2(20.0, 20.0), 4.0, 3.0, None);
+                                    stop_resp.clone().on_hover_text("Stop Channel");
+                                    if stop_resp.clicked() {
+                                        on_stop();
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
+
+                if is_active {
+                    ui.add_space(4.0);
+                    
+                    horizontal_line(ui, *accent_color, 2.0, None, 1.0);
+
+                    ui.add_space(4.0);
+
+                    ui.horizontal(|ui| {
+                        let strip = &slot.strip;
+                        effect_rack_ui(ui, index, accent_color, strip, config);
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+
+                            ui.add_space(10.0);
+
+                            let viz_consumer = &slot.viz_consumer;
+                            audio_meter(
+                                ui, 
+                                &viz_consumer, 
+                                meter_level, 
+                                egui::vec2(20.0, 120.0),
+                                true,
+                                *accent_color
+                            );
+                        });
+
+                    });
+
+                    ui.add_space(8.0);
+                    horizontal_line(ui, *accent_color, 2.0, None, 1.0);
+                    ui.add_space(4.0);
+
+                    // 2. Mute / Solo Toggle Buttons
+                    ui.horizontal(|ui| {
+
+                        // 3. Vertical Volume Fader
+                        let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
+                                                
+                        if rotary_dial(ui, &mut strip_vol, 0.0..=2.0, Some(*accent_color)).changed() {
+                            slot.strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
+                        }
+
+                        let mut muted = slot.strip.muted.load(std::sync::atomic::Ordering::Relaxed);
+
+                        let mute_off = egui::Image::new(egui::include_image!("../assets/speaker-sound.svg"));
+                        let mute_on  = Some(egui::Image::new(egui::include_image!("../assets/speaker-mute.svg")));
+
+                        let response = icon_toggle_button(
+                            ui,
+                            &mut muted,
+                            mute_off,
+                            mute_on,
+                            egui::vec2(24.0, 24.0),
+                            4.0,
+                            4.0,
+                            None,
+                            Some(egui::Color32::from_rgb(239, 68, 68)),
+                            None
+                        );
+
+                        // Optional tooltip: Check if a tooltip message should be displayed on hover
+                        let tooltip_text = if muted { "Unmute Microphone" } else { "Mute Microphone" };
+                        response.clone().on_hover_text(tooltip_text);
+
+                        if response.clicked() {
+                            slot.strip.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
+                        }
+
+                        vertical_line(ui, *accent_color, 2.0, None, 1.0);                    
+
+                        ui.vertical(|ui| {
+                            let mut send_master = slot.strip.send_to_master.load(std::sync::atomic::Ordering::Relaxed);
+
+                            let master_image = egui::Image::new(egui::include_image!("../assets/out.svg"));
+
+                            let response = icon_toggle_button(
+                                ui,
+                                &mut send_master,
+                                master_image,
+                                None,
+                                egui::vec2(24.0, 24.0),
+                                4.0,
+                                4.0,
+                                None,
+                                Some(*accent_color),
+                                Some(true),
+                            );
+
+                            response.clone().on_hover_text("Send to Master");
+
+                            if response.clicked() {
+                                slot.strip.set_send_to_master(send_master);
+                            }
+
+                            ui.add_space(10.0);
+
+                            let mut send_monitor = slot.strip.send_to_monitor.load(std::sync::atomic::Ordering::Relaxed);
+
+                            let monitor_image = egui::Image::new(egui::include_image!("../assets/headphone.svg"));
+
+                            let response = icon_toggle_button(
+                                ui,
+                                &mut send_monitor,
+                                monitor_image,
+                                None,
+                                egui::vec2(24.0, 24.0),
+                                4.0,
+                                4.0,
+                                None,
+                                Some(*accent_color),
+                                Some(true),
+                            );
+
+                            response.clone().on_hover_text("Send to Monitor");
+
+                            if response.clicked() {
+                                slot.strip.set_send_to_monitor(send_monitor);
                             }
                         });
-                    }
+                    });
+                } else {
+                    let remaining_height = ui.available_height();
+                    let label_height = ui.text_style_height(&egui::TextStyle::Body);
+                    let top_pad = ((remaining_height - label_height) * 0.5).max(0.0);
+
+                    ui.add_space(top_pad);
+                    ui.vertical_centered(|ui| {
+                        ui.label("Channel Inactive");
+                    });
                 }
-
-                ui.add_space(4.0);
-                
-                horizontal_line(ui, *accent_color, 2.0, None, 1.0);
-
-                ui.add_space(4.0);
-
-                ui.horizontal(|ui| {
-                    let strip = &slot.strip;
-                    effect_rack_ui(ui, index, accent_color, strip, config);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-
-                        ui.add_space(30.0);
-
-                        let viz_consumer = &slot.viz_consumer;
-                        audio_meter(
-                            ui, 
-                            &viz_consumer, 
-                            meter_level, 
-                            egui::vec2(20.0, 120.0),
-                            true
-                        );
-                    });
-
-                });
-
-                ui.add_space(8.0);
-                horizontal_line(ui, *accent_color, 2.0, None, 1.0);
-                ui.add_space(4.0);
-
-                // 2. Mute / Solo Toggle Buttons
-                ui.horizontal(|ui| {
-
-                    // 3. Vertical Volume Fader
-                    let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
-                                            
-                    if rotary_dial(ui, &mut strip_vol, 0.0..=2.0).changed() {
-                        slot.strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
-                    }
-
-                    let mut muted = slot.strip.muted.load(std::sync::atomic::Ordering::Relaxed);
-
-                    let mute_off = egui::Image::new(egui::include_image!("../assets/speaker-sound.svg"));
-                    let mute_on  = Some(egui::Image::new(egui::include_image!("../assets/speaker-mute.svg")));
-
-                    let response = icon_toggle_button(
-                        ui,
-                        &mut muted,
-                        mute_off,
-                        mute_on,
-                        egui::vec2(24.0, 24.0),
-                        6.0,
-                        None,
-                        Some(egui::Color32::from_rgb(239, 68, 68)),
-                        None
-                    );
-
-                    // Optional tooltip: Check if a tooltip message should be displayed on hover
-                    let tooltip_text = if muted { "Unmute Microphone" } else { "Mute Microphone" };
-                    response.clone().on_hover_text(tooltip_text);
-
-                    if response.clicked() {
-                        slot.strip.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
-                    }
-
-                    vertical_line(ui, *accent_color, 2.0, None, 1.0);                    
-
-                    ui.vertical(|ui| {
-                        let mut send_master = slot.strip.send_to_master.load(std::sync::atomic::Ordering::Relaxed);
-
-                        let master_image = egui::Image::new(egui::include_image!("../assets/out.svg"));
-
-                        let response = icon_toggle_button(
-                            ui,
-                            &mut send_master,
-                            master_image,
-                            None,
-                            egui::vec2(24.0, 24.0),
-                            6.0,
-                            None,
-                            Some(*accent_color),
-                            Some(true),
-                        );
-
-                        response.clone().on_hover_text("Send to Master");
-
-                        if response.clicked() {
-                            slot.strip.set_send_to_master(send_master);
-                        }
-
-                        ui.add_space(10.0);
-
-                        let mut send_monitor = slot.strip.send_to_monitor.load(std::sync::atomic::Ordering::Relaxed);
-
-                        let monitor_image = egui::Image::new(egui::include_image!("../assets/headphone.svg"));
-
-                        let response = icon_toggle_button(
-                            ui,
-                            &mut send_monitor,
-                            monitor_image,
-                            None,
-                            egui::vec2(24.0, 24.0),
-                            6.0,
-                            None,
-                            Some(*accent_color),
-                            Some(true),
-                        );
-
-                        response.clone().on_hover_text("Send to Monitor");
-
-                        if response.clicked() {
-                            slot.strip.set_send_to_monitor(send_monitor);
-                        }
-                    });
-                });
             });
         });
 }
@@ -498,12 +648,12 @@ pub fn effect_rack_ui(
         .stroke(egui::Stroke::new(1.0, *accent_color)) // Border color and width
         .inner_margin(8.0) // Optional: padding inside the border
         .show(ui, |ui| {
-            ui.set_width(50.0);
+            ui.set_width(0.0);
             ui.set_height(120.0);
 
             ui.vertical(|ui| {
                 ui.label(
-                    egui::RichText::new("EFFECTS")
+                    egui::RichText::new("FX")
                         .size(9.0)
                         .strong()
                         .color(egui::Color32::from_rgb(113, 113, 122))
@@ -551,7 +701,7 @@ pub fn effect_rack_ui(
                                         };
 
                                         // 3. Render your reusable icon button in place of the text badge!
-                                        let response = icon_button(ui, effect_image, egui::vec2(18.0, 18.0), 6.0, Some(*accent_color));
+                                        let response = icon_button(ui, effect_image, egui::vec2(18.0, 18.0), 4.0, 4.0, Some(*accent_color));
 
                                         // Optional: Add a helpful tooltip showing the effect name on hover
                                         let response = response.on_hover_text(effect.name());
@@ -600,7 +750,7 @@ pub fn effect_rack_ui(
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::BOTTOM), |ui| {                    
                     let plus_icon = egui::Image::new(egui::include_image!("../assets/plus.svg"));
                     
-                    let trigger_response = icon_button(ui, plus_icon, egui::vec2(24.0, 24.0), 6.0, None);
+                    let trigger_response = icon_button(ui, plus_icon, egui::vec2(24.0, 24.0), 4.0, 4.0, None);
 
                     trigger_response.clone().on_hover_text("Add Effect");
 
@@ -697,7 +847,7 @@ pub fn effect_rack_ui(
                     if strip.effects.lock().unwrap().len() > 0 {
                         let trash_icon = egui::Image::new(egui::include_image!("../assets/trash.svg"));
 
-                        let response = icon_button(ui, trash_icon, egui::vec2(24.0, 24.0), 6.0, None);
+                        let response = icon_button(ui, trash_icon, egui::vec2(24.0, 24.0), 4.0, 4.0, None);
 
                         response.clone().on_hover_text("Clear All Effects");
 

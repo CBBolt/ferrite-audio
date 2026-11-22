@@ -1,3 +1,5 @@
+use crate::theme::{app_theme};
+
 pub struct PopoutConfig {
     pub width: Option<f32>,
     pub offset: egui::Vec2,
@@ -40,13 +42,15 @@ pub fn render_popout<R>(
 
     let popup_pos = anchor_response.rect.left_bottom() + config.offset;
     let mut inner_result = None;
+    
+    let theme = app_theme(ui.ctx());
 
     egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
         .fixed_pos(popup_pos)
         .show(ui.ctx(), |area_ui| {
             let frame_response = egui::Frame::default()
-                .fill(egui::Color32::from_rgb(24, 24, 27)) // Zinc 900
+                .fill(theme.card_fill) // Zinc 900
                 .rounding(8.0)
                 .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(63, 63, 70))) // Zinc 700
                 .inner_margin(8.0)
@@ -150,48 +154,58 @@ pub fn radio_select<T: PartialEq + Clone>(
 }
 
 pub fn icon_button(
-    ui: &mut egui::Ui, 
-    image: egui::Image, 
-    size: egui::Vec2, 
+    ui: &mut egui::Ui,
+    image: egui::Image,
+    size: egui::Vec2,
     rounding: f32,
+    padding: impl Into<egui::Margin>,
     custom_tint: Option<egui::Color32>,
 ) -> egui::Response {
+    let margin: egui::Margin = padding.into();
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     
+    let theme = app_theme(ui.ctx());
+
     // Check hover state
     let is_hovered = response.hovered() || ui.rect_contains_pointer(rect);
-    
+
     // Define theme colors
     let fill_color = if is_hovered {
-        egui::Color32::from_rgb(63, 63, 70)  // Zinc 700 hover background
+        theme.text_muted // Zinc 700 hover background
     } else {
-        egui::Color32::TRANSPARENT         // Default background
+        egui::Color32::TRANSPARENT // Default background
     };
-    
+
     let tint_color = if let Some(color) = custom_tint {
         color
     } else if is_hovered {
-        egui::Color32::from_rgb(244, 244, 245)
+        theme.icon_hover
     } else {
-        egui::Color32::from_rgb(161, 161, 170)
+        theme.text_primary
     };
 
     // Draw background fill with rounded corners
     ui.painter().rect_filled(rect, rounding, fill_color);
 
-    // Size and tint the image
-    let icon_size = size * 0.6;
-    let configured_image = image
-        .max_size(icon_size)
-        .tint(tint_color);
+    // Apply padding manually so it works across egui versions
+    let avail_w = (rect.width() - margin.left as f32 - margin.right as f32).max(0.0);
+    let avail_h = (rect.height() - margin.top as f32 - margin.bottom as f32).max(0.0);
+    let icon_size = avail_w.min(avail_h);
 
-    // Center the image inside the button rect safely using rect shrinking or layout
-    // Shrink the rect slightly to act as padding, then paint into it directly
-    let padded_rect = rect.shrink2(egui::vec2(
-        (size.x - icon_size.x) * 0.5,
-        (size.y - icon_size.y) * 0.5,
-    ));
-    configured_image.paint_at(ui, padded_rect);
+    if icon_size > 0.0 {
+        let center_x = rect.left() + margin.left as f32 + avail_w * 0.5;
+        let center_y = rect.top() + margin.top as f32 + avail_h * 0.5;
+
+        let configured_image = image
+            .max_size(egui::vec2(icon_size, icon_size))
+            .tint(tint_color);
+
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(center_x, center_y),
+            egui::vec2(icon_size, icon_size),
+        );
+        configured_image.paint_at(ui, icon_rect);
+    }
 
     // Set cursor icon on hover
     if is_hovered {
@@ -208,12 +222,16 @@ pub fn icon_toggle_button(
     image_on: Option<egui::Image>,
     size: egui::Vec2,
     rounding: f32,
+    padding: impl Into<egui::Margin>,
     custom_tint_off: Option<egui::Color32>,
     custom_tint_on: Option<egui::Color32>,
     background_tint: Option<bool>,
 ) -> egui::Response {
+    let margin: egui::Margin = padding.into();
     let use_bg_tint = background_tint.unwrap_or(false);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+
+    let theme = app_theme(ui.ctx());
 
     if response.clicked() {
         *active = !*active;
@@ -222,59 +240,54 @@ pub fn icon_toggle_button(
 
     let is_hovered = response.hovered() || ui.rect_contains_pointer(rect);
 
-    // Resolve the intended color for the current state
-    let state_color = if *active {
-        custom_tint_on.unwrap_or(egui::Color32::from_rgb(244, 244, 245))
-    } else {
-        custom_tint_off.unwrap_or_else(|| {
-            if is_hovered {
-                egui::Color32::from_rgb(244, 244, 245)
-            } else {
-                egui::Color32::from_rgb(161, 161, 170)
-            }
-        })
-    };
-
-    // Apply `state_color` either to the background fill or to the SVG tint
     let (fill_color, icon_tint) = if use_bg_tint {
-        let bg = if *active || is_hovered {
-            let base = if *active {
-                state_color
-            } else {
-                egui::Color32::from_rgb(63, 63, 70)
-            };
-            if is_hovered && *active {
-                // Slightly brighten on hover when active
-                base.linear_multiply(1.15)
-            } else {
-                base
-            }
+        let accent = custom_tint_on.unwrap_or(theme.active_green);
+
+        let bg = if *active {
+            accent
+        } else if is_hovered {
+            theme.row_hover_fill
         } else {
             egui::Color32::TRANSPARENT
         };
 
-        // Keep icon legible against a colored or dark background
         let fg = if *active {
-            egui::Color32::from_rgb(24, 24, 27) // Dark text/icon contrast on bright bg
+            egui::Color32::from_rgb(24, 24, 27)
         } else if is_hovered {
-            egui::Color32::from_rgb(244, 244, 245)
+            theme.icon_hover
         } else {
-            egui::Color32::from_rgb(161, 161, 170)
+            custom_tint_off.unwrap_or(theme.icon_default)
         };
 
         (bg, fg)
     } else {
         let bg = match (*active, is_hovered) {
-            (true, true) => egui::Color32::from_rgb(82, 82, 91),
-            (true, false) => egui::Color32::from_rgb(63, 63, 70),
-            (false, true) => egui::Color32::from_rgb(50, 50, 56),
+            (true, true) => theme.row_hover_fill,
+            (true, false) => theme.row_selected_fill,
+            (false, true) => theme.row_hover_fill,
             (false, false) => egui::Color32::TRANSPARENT,
         };
 
-        (bg, state_color)
+        let fg = if *active {
+            custom_tint_on.unwrap_or(theme.text_primary)
+        } else if is_hovered {
+            theme.icon_hover
+        } else {
+            custom_tint_off.unwrap_or(theme.icon_default)
+        };
+
+        (bg, fg)
     };
 
     ui.painter().rect_filled(rect, rounding, fill_color);
+
+    if use_bg_tint && *active && is_hovered {
+        ui.painter().rect_stroke(
+            rect,
+            rounding,
+            egui::Stroke::new(1.5, theme.text_primary),
+        );
+    }
 
     let current_image = if *active {
         image_on.unwrap_or(image_off)
@@ -282,14 +295,25 @@ pub fn icon_toggle_button(
         image_off
     };
 
-    let icon_size = size * 0.6;
-    let configured_image = current_image.max_size(icon_size).tint(icon_tint);
+    // Apply padding manually so it works across egui versions
+    let avail_w = (rect.width() - margin.left as f32 - margin.right as f32).max(0.0);
+    let avail_h = (rect.height() - margin.top as f32 - margin.bottom as f32).max(0.0);
+    let icon_size = avail_w.min(avail_h);
 
-    let padded_rect = rect.shrink2(egui::vec2(
-        (size.x - icon_size.x) * 0.5,
-        (size.y - icon_size.y) * 0.5,
-    ));
-    configured_image.paint_at(ui, padded_rect);
+    if icon_size > 0.0 {
+        let center_x = rect.left() + margin.left as f32 + avail_w * 0.5;
+        let center_y = rect.top() + margin.top as f32 + avail_h * 0.5;
+
+        let configured_image = current_image
+            .max_size(egui::vec2(icon_size, icon_size))
+            .tint(icon_tint);
+
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(center_x, center_y),
+            egui::vec2(icon_size, icon_size),
+        );
+        configured_image.paint_at(ui, icon_rect);
+    }
 
     if is_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

@@ -159,6 +159,8 @@ pub struct AudioEngine {
     _monitor_output_stream: Stream,
     pub master_volume: Arc<AtomicF32>,
     pub monitor_volume: Arc<AtomicF32>,
+    pub master_out_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
+    pub monitor_out_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
 }
 
 impl AudioEngine {
@@ -173,6 +175,14 @@ impl AudioEngine {
 
         let mut master_consumers_for_output = Vec::new();
         let mut monitor_consumers_for_output = Vec::new();
+
+        let master_out_consumer = Arc::new(Mutex::new(None));
+        let monitor_out_consumer = Arc::new(Mutex::new(None));
+
+        // Master output ring buffer
+        let rb_master_out = HeapRb::<f32>::new(4096);
+        let (mut prod_master_out, cons_master_out) = rb_master_out.split();
+        *master_out_consumer.lock().unwrap() = Some(cons_master_out);
 
         // --- SLOT 0: Main Microphone (Enabled by default) ---
         let mic_slot = Self::create_channel_slot(&host, Some(mic_device_name), true)?;
@@ -220,7 +230,10 @@ impl AudioEngine {
                         mixed += raw;
                     }
                     let m_vol = master_vol_clone.load(Ordering::Relaxed);
-                    *sample = (mixed * m_vol).clamp(-1.0, 1.0);
+                    let out_sample = (mixed * m_vol).clamp(-1.0, 1.0);
+                    *sample = out_sample;
+                    let _ = prod_master_out.push(out_sample);
+
                 }
             },
             |err| eprintln!("Master output error: {}", err),
@@ -235,6 +248,7 @@ impl AudioEngine {
             monitor_output_name,
             &channels,
             Arc::clone(&monitor_volume),
+            &monitor_out_consumer,
         )?;
 
         println!("🚀 Dynamic Multi-channel Audio Engine active!");
@@ -245,6 +259,8 @@ impl AudioEngine {
             _monitor_output_stream: monitor_output_stream,
             master_volume,
             monitor_volume,
+            master_out_consumer,
+            monitor_out_consumer,
         })
     }
 
@@ -254,6 +270,7 @@ impl AudioEngine {
         monitor_output_name: &str,
         channels: &[ChannelSlot],
         monitor_volume: Arc<AtomicF32>,
+        monitor_out_consumer: &Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     ) -> Result<Stream, anyhow::Error> {
         let monitor_dev = host.devices()?
             .find(|d| d.name().map(|n| n.contains(monitor_output_name)).unwrap_or(false))
@@ -261,7 +278,12 @@ impl AudioEngine {
         println!("Monitor Output -> {}", monitor_dev.name()?);
 
         let monitor_config: cpal::StreamConfig = monitor_dev.default_output_config()?.into();
-        
+
+        // Create a fresh ring buffer for this monitor stream so switching devices stays in sync
+        let rb_monitor_out = HeapRb::<f32>::new(4096);
+        let (mut prod_monitor_out, cons_monitor_out) = rb_monitor_out.split();
+        *monitor_out_consumer.lock().unwrap() = Some(cons_monitor_out);
+
         let mon_consumers: Vec<_> = channels.iter().map(|c| Arc::clone(&c.monitor_consumer)).collect();
         let monitor_vol_clone = monitor_volume;
 
@@ -284,7 +306,9 @@ impl AudioEngine {
                         mixed += raw;
                     }
                     let mon_vol = monitor_vol_clone.load(Ordering::Relaxed);
-                    *sample = (mixed * mon_vol).clamp(-1.0, 1.0);
+                    let out_sample = (mixed * mon_vol).clamp(-1.0, 1.0);
+                    *sample = out_sample;
+                    let _ = prod_monitor_out.push(out_sample);
                 }
             },
             |err| eprintln!("Monitor output error: {}", err),
@@ -495,8 +519,9 @@ impl AudioEngine {
             monitor_output_name,
             &self.channels,
             Arc::clone(&self.monitor_volume),
+            &self.monitor_out_consumer,
         )?;
-        
+
         self._monitor_output_stream = new_stream;
         println!("🎧 Successfully switched monitor output to '{}'", monitor_output_name);
         Ok(())

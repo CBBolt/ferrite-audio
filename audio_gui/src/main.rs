@@ -1,5 +1,6 @@
 mod elements;
 mod ui;
+mod theme;
 
 use audio_core::{AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
     DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
@@ -7,20 +8,12 @@ use audio_core::{AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPass
 };
 
 use elements::{rotary_dial, audio_meter, channel_strip_ui};
-use ui::{radio_select};
+use ui::{radio_select, icon_toggle_button, icon_button};
+use theme::{set_app_theme, app_theme, is_dark, ThemeMode};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
-
-/*
-
-TODO: 
-
-Update effects / settings layout
-Update UI for app
-
-*/
 
 pub struct ChannelStateData {
     pub name: String,
@@ -30,9 +23,13 @@ pub struct ChannelStateData {
 pub struct AudioApp {
     pub engine: Option<Arc<Mutex<AudioEngine>>>,
     pub meter_levels: [(f32, f32); 5],
+    pub master_meter_state: (f32, f32),
+    pub monitor_meter_state: (f32, f32),
     pub effect_configs: Vec<EffectConfigState>,
-    pub show_settings: bool,
     pub channels: Vec<ChannelStateData>,
+
+    pub show_settings: bool,
+    pub show_tray: bool,
     
     // Hardware device caching & selections
     pub input_devices: Vec<String>,
@@ -56,9 +53,13 @@ impl AudioApp {
         let mut app = Self {
             engine: None,
             meter_levels: [(0.0, 0.0); 5],
+            master_meter_state: (0.0, 0.0),
+            monitor_meter_state: (0.0, 0.0),
             effect_configs: vec![EffectConfigState::default(); 5],
-            show_settings: false,
             channels,
+
+            show_settings: false,
+            show_tray: true,
 
             input_devices: Vec::new(),
             output_devices: Vec::new(),
@@ -71,10 +72,17 @@ impl AudioApp {
         app.refresh_devices();
 
         // Automatically select the first available input and monitor device
-        if let Some(first) = app.input_devices.first() {
+        if let Some(first) = app.input_devices.iter().find(|dev| {
+            let name = dev.trim_start().to_lowercase();
+            !name.starts_with("voicemeeter") && !name.starts_with("cable")
+        }) {
             app.selected_input = first.clone();
         }
-        if let Some(first) = app.output_devices.first() {
+
+        if let Some(first) = app.output_devices.iter().find(|dev| {
+            let name = dev.trim_start().to_lowercase();
+            !name.starts_with("voicemeeter") && !name.starts_with("cable")
+        }) {
             app.selected_monitor = first.clone();
         }
 
@@ -140,17 +148,60 @@ impl eframe::App for AudioApp {
             ui.horizontal(|ui| {
                 ui.heading("Audio Router - Studio Mixer");
                 ui.add_space(20.0);
-                
-                // Settings Modal Toggle Button
-                if ui.button("Settings / Devices").clicked() {
-                    self.show_settings = true;
-                    // Refresh available hardware lists when opening settings
-                    self.refresh_devices();
-                }
-                
-                if ui.button("Win 11 Volume Mixer").clicked() {
-                    open_win11_volume_mixer();
-                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let gear_icon =
+                        egui::Image::new(egui::include_image!("../assets/gear.svg"));
+                    let gear_resp =
+                        icon_button(ui, gear_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
+                    gear_resp.clone().on_hover_text("Settings / Devices");
+                    
+                    if gear_resp.clicked() {
+                        self.show_settings = true;
+                        // Refresh available hardware lists when opening settings
+                        self.refresh_devices();
+                    }
+                    
+                    let speaker_icon =
+                        egui::Image::new(egui::include_image!("../assets/speaker.svg"));
+                    let speaker_resp =
+                        icon_button(ui, speaker_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
+                    speaker_resp.clone().on_hover_text("Win 11 Volume Mixer");
+                    
+                    if speaker_resp.clicked() {
+                        open_win11_volume_mixer();
+                    }
+
+                    let current = app_theme(ui.ctx());
+
+                    let dark = egui::Image::new(egui::include_image!("../assets/moon.svg"));
+                    let light  = Some(egui::Image::new(egui::include_image!("../assets/sun.svg")));
+
+                    let response = icon_toggle_button(
+                        ui,
+                        &mut is_dark(ui.ctx()),
+                        dark,
+                        light,
+                        egui::vec2(24.0, 24.0),
+                        6.0,
+                        2.0,
+                        None,
+                        None,
+                        None
+                    );
+
+                    let tooltip_text = if is_dark(ui.ctx()) { "Light Mode" } else { "Dark Mode" };
+                    response.clone().on_hover_text(tooltip_text);
+
+                    if response.clicked() {
+                        let next = if current.is_dark() {
+                            ThemeMode::Light
+                        } else {
+                            ThemeMode::Dark
+                        };
+                        set_app_theme(ui.ctx(), next);
+                    }
+                });
             });
 
             ui.separator();
@@ -161,15 +212,11 @@ impl eframe::App for AudioApp {
                 
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
-
                         if let Ok(mut eng) = engine_arc.lock() {
                             ui.add_space(5.0);
 
-                            // 2. Track the first available inactive slot in our pool
-                            let mut next_available_slot = None;
-                            
                             // We collect actions for aux channels to execute after the loop
-                            let mut aux_actions: Vec<(usize, Option<String>, bool, bool)> = Vec::new(); // (index, start_dev, stop_flag, disable_flag)
+                            let mut aux_actions: Vec<(usize, Option<String>, bool, bool, bool)> = Vec::new();
 
                             // Loop through the aux slots (skipping index 0, which is the main mic)
                             for (i, slot) in eng.channels.iter().enumerate() {
@@ -178,44 +225,49 @@ impl eframe::App for AudioApp {
                                 }
                                 let config = &mut self.effect_configs[i];
 
-                                let is_active = slot.strip.is_enabled();
+                                let mut aux_stop = false;
+                                let mut aux_start: Option<String> = None;
+                                let mut aux_disable = false;
+                                let mut aux_enable = false;
 
-                                // Render the active aux channel strip
-                                if is_active {
-                                    let mut aux_stop = false;
-                                    let mut aux_start: Option<String> = None;
-                                    let mut aux_disable = false;
+                                ui.horizontal_centered(|ui| {
+                                    let aux_channel_ref = &eng.channels[i];
+                                    let channel_data = &mut self.channels[i];
+                                    channel_strip_ui(
+                                        ui,
+                                        &mut channel_data.name,
+                                        &mut channel_data.color,
+                                        i,
+                                        config,
+                                        aux_channel_ref,
+                                        &mut self.meter_levels[i],
+                                        i != 0,
+                                        Some(
+                                            input_devices
+                                                .iter()
+                                                .filter(|dev| !dev.trim_start().to_lowercase().starts_with("cable"))
+                                                .cloned()
+                                                .collect::<Vec<_>>(),
+                                        ),
+                                        || {
+                                            aux_stop = true;
+                                        },
+                                        |dev_name| {
+                                            aux_start = Some(dev_name);
+                                        },
+                                        || {
+                                            aux_enable = true;
+                                        },
+                                        || {
+                                            aux_disable = true;
+                                        },
+                                    );
+                                });
 
-                                    ui.horizontal_centered(|ui| {
-
-                                        {
-                                            let aux_channel_ref = &eng.channels[i];
-                                            let channel_data = &mut self.channels[i];
-                                            channel_strip_ui(
-                                                ui,
-                                                &mut channel_data.name,
-                                                &mut channel_data.color,
-                                                i,
-                                                config,
-                                                aux_channel_ref,
-                                                &mut self.meter_levels[i],
-                                                i != 0,
-                                                Some(input_devices.clone()),
-                                                || { aux_stop = true; },
-                                                |dev_name| { aux_start = Some(dev_name); },
-                                                || { aux_disable = true; },
-                                            );
-                                        }
-                                    });
-
-                                    aux_actions.push((i, aux_start, aux_stop, aux_disable));
-                                } else if next_available_slot.is_none() {
-                                    // Capture the index of the very first inactive slot we find
-                                    next_available_slot = Some(i);
-                                }
+                                aux_actions.push((i, aux_start, aux_stop, aux_disable, aux_enable));
                             }
 
-                            for (i, start_opt, stop_flag, disable_flag) in aux_actions {
+                            for (i, start_opt, stop_flag, disable_flag, enable_flag) in aux_actions {
                                 if stop_flag {
                                     eng.stop_channel(i, false);
                                 }
@@ -224,21 +276,12 @@ impl eframe::App for AudioApp {
                                 }
                                 if disable_flag {
                                     eng.channels[i].strip.set_enabled(false);
+                                } else if enable_flag {
+                                    eng.channels[i].strip.set_enabled(true);
                                 }
                             }
-
-                            // ui.add_space(10.0);
-
-                            // 3. If there is an inactive slot available in our pool, show a single "Add" button
-                            if let Some(idx) = next_available_slot {
-                                if ui.button(format!("➕ Enable Aux Channel {}", idx)).clicked() {
-                                    eng.channels[idx].strip.set_enabled(true); // Activate this slot in the pre-allocated pool!
-                                }
-                            } else {
-                                ui.label("⚠️ All aux channels are currently active.");
-                            }
-                                }
-                        });
+                        }
+                    });
                 });
             } else {
                 // Engine hasn't started yet
@@ -287,11 +330,11 @@ impl eframe::App for AudioApp {
                         egui::ComboBox::from_id_salt("modal_input_combo")
                             .selected_text(&self.selected_input)
                             .show_ui(ui, |ui| {
-                                for dev in &self.input_devices {
-                                    let response = ui.radio_value(&mut self.selected_input, dev.clone(), dev.clone());
-                                    // if response.changed() {
-                                    //     self.selected_input = response;
-                                    // }
+                                for dev in self.input_devices.iter().filter(|dev| {
+                                    let name = dev.trim_start().to_lowercase();
+                                    !name.starts_with("voicemeeter") && !name.starts_with("cable")
+                                }) {
+                                    let _response = ui.radio_value(&mut self.selected_input, dev.clone(), dev.clone());
                                 }
                             });
 
@@ -303,11 +346,11 @@ impl eframe::App for AudioApp {
                         egui::ComboBox::from_id_salt("modal_monitor_combo")
                             .selected_text(&self.selected_monitor)
                             .show_ui(ui, |ui| {
-                                for dev in &self.output_devices {
-                                    let response = ui.radio_value(&mut self.selected_monitor, dev.clone(), dev.clone());
-                                    // if response.changed() {
-                                    //     self.selected_monitor = response;
-                                    // }
+                                for dev in self.output_devices.iter().filter(|dev| {
+                                    let name = dev.trim_start().to_lowercase();
+                                    !name.starts_with("voicemeeter") && !name.starts_with("cable")
+                                }) {
+                                    let _response = ui.radio_value(&mut self.selected_monitor, dev.clone(), dev.clone());
                                 }
                             });
 
@@ -333,6 +376,117 @@ impl eframe::App for AudioApp {
                 if !open {
                     self.show_settings = false;
                 }
+            }
+
+            if self.engine.is_some() {
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.add_space(60.0);
+                    let theme = app_theme(ui.ctx());
+
+                    let mut frame = egui::Frame::default()
+                        .fill(theme.card_fill.gamma_multiply(0.5))
+                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 75, 90)))
+                        .rounding(8.0)
+                        .inner_margin(egui::Margin::symmetric(8.0, 4.0));
+
+                    frame.show(ui, |ui| {
+                        if !self.show_tray {
+                            ui.set_max_width(80.0);
+                        }
+
+                        ui.horizontal(|ui| {
+                            let left = Some(egui::Image::new(egui::include_image!("../assets/angle-left.svg")));
+                            let right = egui::Image::new(egui::include_image!("../assets/angle-right.svg"));
+
+                            let response = icon_toggle_button(
+                                ui,
+                                &mut self.show_tray,
+                                right,
+                                left,
+                                egui::vec2(24.0, 24.0),
+                                6.0,
+                                2.0,
+                                None,
+                                None,
+                                None
+                            );
+
+                            let tooltip_text = if self.show_tray { "Hide Tray" } else { "Show Tray" };
+                            response.clone().on_hover_text(tooltip_text);
+
+                            if self.show_tray {
+                                ui.add_space(20.0);
+
+                                if let Some(ref engine_arc) = self.engine {
+                                    if let Ok(mut eng) = engine_arc.lock() {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(egui::RichText::new("Master")
+                                                        .size(11.0)
+                                                        .color(ui.visuals().weak_text_color()));
+
+                                                ui.add_space(4.0);
+
+                                                ui.horizontal(|ui| {
+                                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                        let mut master_vol = eng.master_volume.load(std::sync::atomic::Ordering::Relaxed);
+
+                                                        if rotary_dial(ui, &mut master_vol, 0.0..=2.0, None).changed() {
+                                                            eng.master_volume.store(master_vol, std::sync::atomic::Ordering::Relaxed);
+                                                        }
+
+                                                        ui.add_space(10.0);
+
+                                                        audio_meter(
+                                                            ui,
+                                                            &eng.master_out_consumer,
+                                                            &mut self.master_meter_state,
+                                                            egui::vec2(120.0, 16.0),
+                                                            false,
+                                                            egui::Color32::LIGHT_BLUE,
+                                                        );
+                                                    });
+                                                });
+                                            });
+
+                                            ui.add_space(50.0);
+
+                                            ui.vertical(|ui| {
+                                                ui.label(egui::RichText::new("Monitor")
+                                                        .size(11.0)
+                                                        .color(ui.visuals().weak_text_color()));
+
+                                                ui.add_space(4.0);
+
+                                                ui.horizontal(|ui| {
+                                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                        let mut monitor_vol = eng.monitor_volume.load(std::sync::atomic::Ordering::Relaxed);
+
+                                                        if rotary_dial(ui, &mut monitor_vol, 0.0..=2.0, None).changed() {
+                                                            eng.monitor_volume.store(monitor_vol, std::sync::atomic::Ordering::Relaxed);
+                                                        }
+
+                                                        ui.add_space(10.0);
+
+                                                        audio_meter(
+                                                            ui,
+                                                            &eng.monitor_out_consumer,
+                                                            &mut self.monitor_meter_state,
+                                                            egui::vec2(120.0, 16.0),
+                                                            false,
+                                                            egui::Color32::LIGHT_BLUE,
+                                                        );
+                                                    });
+                                                });
+                                            });
+
+                                        });                                
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
             }
         });
     }
