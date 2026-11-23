@@ -133,13 +133,11 @@ pub fn effect_rack_ui(
                                                 } else if let Some(ring_fx) = any_fx.downcast_mut::<RingModulator>() {
                                                     dial_with_label(ui, "Freq (Hz)", &mut ring_fx.frequency, 5.0..=500.0, accent);
                                                 } else if let Some(crush_fx) = any_fx.downcast_mut::<BitcrusherEffect>() {
-                                                    let mut bits_f = crush_fx.bit_depth as f32;
-                                                    dial_with_label(ui, "Bits", &mut bits_f, 2.0..=24.0, accent);
-                                                    crush_fx.bit_depth = bits_f.round() as u32;
+                                                    dial_with_label(ui, "Bits", &mut crush_fx.bit_depth_f, 2.0..=24.0, accent);
+                                                    crush_fx.bit_depth = crush_fx.bit_depth_f.round().clamp(2.0, 24.0) as u32;
 
-                                                    let mut ds_f = crush_fx.downsample_factor as f32;
-                                                    dial_with_label(ui, "Downsample", &mut ds_f, 1.0..=32.0, accent);
-                                                    crush_fx.downsample_factor = ds_f.round() as usize;
+                                                    dial_with_label(ui, "Downsample", &mut crush_fx.downsample_f, 1.0..=32.0, accent);
+                                                    crush_fx.downsample_factor = crush_fx.downsample_f.round().clamp(1.0, 32.0) as usize;
                                                 } else if let Some(trem_fx) = any_fx.downcast_mut::<TremoloEffect>() {
                                                     dial_with_label(ui, "Rate (Hz)", &mut trem_fx.rate, 0.1..=20.0, accent);
                                                     dial_with_label(ui, "Depth", &mut trem_fx.depth, 0.0..=1.0, accent);

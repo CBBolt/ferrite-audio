@@ -323,15 +323,22 @@ impl AudioEffect for TremoloEffect {
 pub struct BitcrusherEffect {
     pub bit_depth: u32,
     pub downsample_factor: usize,
+    pub bit_depth_f: f32,
+    pub downsample_f: f32,
     counter: usize,
     held_sample: f32,
 }
 
 impl BitcrusherEffect {
     pub fn new(bit_depth: u32, downsample_factor: usize) -> Self {
+        let clamped_bits = bit_depth.clamp(2, 24);
+        let clamped_ds = downsample_factor.max(1);
+
         Self {
-            bit_depth: bit_depth.clamp(2, 24),
-            downsample_factor: downsample_factor.max(1),
+            bit_depth: clamped_bits,
+            downsample_factor: clamped_ds,
+            bit_depth_f: clamped_bits as f32,
+            downsample_f: clamped_ds as f32,
             counter: 0,
             held_sample: 0.0,
         }

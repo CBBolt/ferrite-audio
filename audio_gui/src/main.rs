@@ -1,4 +1,5 @@
 mod ui;
+mod layout;
 mod theme;
 
 use std::time::Duration;
@@ -7,12 +8,14 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 
-use audio_core::{AudioEngine, EffectConfigState, open_win11_volume_mixer, 
+use audio_core::{AudioEngine, EffectConfigState, 
     verify_virtual_drivers, set_voicemeeter_devices_enabled
 };
 
 /*
 TODO:
+
+Ability to set the number of starting channels? (1 - 6)?
 
 Nice to have:
 
@@ -20,9 +23,10 @@ Add config file for saving slots / logic?
 
 */
 
-use ui::{rotary_dial, audio_meter, channel_strip_ui, icon_toggle_button, icon_button, load_icon, 
-    show_yes_no_viewport, YesNoPopupConfig, ToastKind, ToastManager};
-use theme::{set_app_theme, app_theme, is_dark, ThemeMode};
+use ui::{channel_strip_ui, load_icon, show_yes_no_viewport, 
+    YesNoPopupConfig, ToastKind, ToastManager};
+use layout::{render_top_bar, render_bottom_tray, render_settings_modal, 
+    render_start_menu};
 
 pub struct ChannelStateData {
     pub name: String,
@@ -166,64 +170,7 @@ impl eframe::App for AudioApp {
         let input_devices = self.output_devices.clone();
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Audio Router - Studio Mixer");
-                ui.add_space(20.0);
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let gear_icon =
-                        egui::Image::new(egui::include_image!("../assets/gear.svg"));
-                    let gear_resp =
-                        icon_button(ui, gear_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
-                    gear_resp.clone().on_hover_text("Settings / Devices");
-                    
-                    if gear_resp.clicked() {
-                        self.show_settings = true;
-                        // Refresh available hardware lists when opening settings
-                        self.refresh_devices();
-                    }
-                    
-                    let speaker_icon =
-                        egui::Image::new(egui::include_image!("../assets/speaker.svg"));
-                    let speaker_resp =
-                        icon_button(ui, speaker_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
-                    speaker_resp.clone().on_hover_text("Win 11 Volume Mixer");
-                    
-                    if speaker_resp.clicked() {
-                        open_win11_volume_mixer();
-                    }
-
-                    let current = app_theme(ui.ctx());
-
-                    let dark = egui::Image::new(egui::include_image!("../assets/moon.svg"));
-                    let light  = Some(egui::Image::new(egui::include_image!("../assets/sun.svg")));
-
-                    let response = icon_toggle_button(
-                        ui,
-                        &mut is_dark(ui.ctx()),
-                        dark,
-                        light,
-                        egui::vec2(24.0, 24.0),
-                        6.0,
-                        2.0,
-                        None,
-                        None,
-                        None
-                    );
-
-                    let tooltip_text = if is_dark(ui.ctx()) { "Light Mode" } else { "Dark Mode" };
-                    response.clone().on_hover_text(tooltip_text);
-
-                    if response.clicked() {
-                        let next = if current.is_dark() {
-                            ThemeMode::Light
-                        } else {
-                            ThemeMode::Dark
-                        };
-                        set_app_theme(ui.ctx(), next);
-                    }
-                });
-            });
+            render_top_bar(ui, &mut self.show_settings);
 
             ui.separator();
             ui.add_space(10.0);
@@ -388,11 +335,9 @@ impl eframe::App for AudioApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
 
-                ui.centered_and_justified(|ui| {
-                    if ui.button("🚀 Launch Audio Engine").clicked() {
-                        self.start_engine();
-                    }
-                });
+                if render_start_menu(ui) {
+                    self.start_engine();
+                }
             }
 
             if let Some(err) = self.error_message.take() {
@@ -401,194 +346,28 @@ impl eframe::App for AudioApp {
 
             // --- SETTINGS & HOT-SWAP MODAL POPUP ---
             if self.show_settings {
-                let screen_rect = ui.ctx().screen_rect();
+                let apply = render_settings_modal(
+                    ui.ctx(),
+                    &mut self.show_settings,
+                    &self.input_devices,
+                    &mut self.selected_input,
+                    &self.output_devices,
+                    &mut self.selected_monitor,
+                );
 
-                // Dim background overlay
-                let backdrop_response = egui::Area::new(egui::Id::new("modal_backdrop"))
-                    .order(egui::Order::Background)
-                    .fixed_pos(screen_rect.min)
-                    .show(ui.ctx(), |ui| {
-                        // Allocate the screen size and make it sense clicks so they don't pass through
-                        let (_, rect) = ui.allocate_space(screen_rect.size());
-                        let response = ui.interact(rect, ui.id().with("interaction"), egui::Sense::click());
-                        
-                        // Draw the dim color
-                        ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                        
-                        response
-                    });
-
-                // Optional bonus: Close the modal automatically if the user clicks outside the window (on the backdrop)
-                if backdrop_response.inner.clicked() {
-                    self.show_settings = false;
-                }
-
-                let mut open = true;
-                egui::Window::new("Audio Hardware Settings")
-                    .open(&mut open)
-                    .collapsible(false)
-                    .resizable(false)
-                    .pivot(egui::Align2::CENTER_CENTER)
-                    .default_pos(screen_rect.center())
-                    .show(ui.ctx(), |ui| {
-                        ui.set_min_size(egui::vec2(400.0, 250.0));
-
-                        ui.label("Main Microphone (Input):");
-                        egui::ComboBox::from_id_salt("modal_input_combo")
-                            .selected_text(&self.selected_input)
-                            .show_ui(ui, |ui| {
-                                for dev in self.input_devices.iter().filter(|dev| {
-                                    let name = dev.trim_start().to_lowercase();
-                                    !name.starts_with("voicemeeter") && !name.starts_with("cable")
-                                }) {
-                                    let _response = ui.radio_value(&mut self.selected_input, dev.clone(), dev.clone());
-                                }
-                            });
-
-                        ui.add_space(15.0);
-
-                        ui.label("Monitor / Headphones (Playback):");
-
-                        // Monitor / Output Device Selector
-                        egui::ComboBox::from_id_salt("modal_monitor_combo")
-                            .selected_text(&self.selected_monitor)
-                            .show_ui(ui, |ui| {
-                                for dev in self.output_devices.iter().filter(|dev| {
-                                    let name = dev.trim_start().to_lowercase();
-                                    !name.starts_with("voicemeeter") && !name.starts_with("cable")
-                                }) {
-                                    let _response = ui.radio_value(&mut self.selected_monitor, dev.clone(), dev.clone());
-                                }
-                            });
-
-                        ui.add_space(15.0);
-
-                        ui.horizontal(|ui| {
-                            // Hot-swap / Apply button
-                            if ui.button("Apply Changes").clicked() {
-                                self.apply_device_changes();
-                            }
-
-                            if ui.button("Close").clicked() {
-                                self.show_settings = false;
-                            }
-                        });
-                    });
-
-                if !open {
-                    self.show_settings = false;
+                if apply {
+                    self.apply_device_changes();
                 }
             }
 
             if self.engine.is_some() {
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.add_space(60.0);
-                    let theme = app_theme(ui.ctx());
-
-                    let frame = egui::Frame::default()
-                        .fill(theme.card_fill.gamma_multiply(0.5))
-                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 75, 90)))
-                        .rounding(8.0)
-                        .inner_margin(egui::Margin::symmetric(8.0, 4.0));
-
-                    frame.show(ui, |ui| {
-                        if !self.show_tray {
-                            ui.set_max_width(80.0);
-                        }
-
-                        ui.horizontal(|ui| {
-                            let left = Some(egui::Image::new(egui::include_image!("../assets/angle-left.svg")));
-                            let right = egui::Image::new(egui::include_image!("../assets/angle-right.svg"));
-
-                            let response = icon_toggle_button(
-                                ui,
-                                &mut self.show_tray,
-                                right,
-                                left,
-                                egui::vec2(24.0, 24.0),
-                                6.0,
-                                2.0,
-                                None,
-                                None,
-                                None
-                            );
-
-                            let tooltip_text = if self.show_tray { "Hide Tray" } else { "Show Tray" };
-                            response.clone().on_hover_text(tooltip_text);
-
-                            if self.show_tray {
-                                ui.add_space(20.0);
-
-                                if let Some(ref engine_arc) = self.engine {
-                                    if let Ok(eng) = engine_arc.lock() {
-                                        ui.horizontal(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.label(egui::RichText::new("Master")
-                                                        .size(11.0)
-                                                        .color(ui.visuals().weak_text_color()));
-
-                                                ui.add_space(4.0);
-
-                                                ui.horizontal(|ui| {
-                                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                                        let mut master_vol = eng.master_volume.load(std::sync::atomic::Ordering::Relaxed);
-
-                                                        if rotary_dial(ui, &mut master_vol, 0.0..=2.0, None).changed() {
-                                                            eng.master_volume.store(master_vol, std::sync::atomic::Ordering::Relaxed);
-                                                        }
-
-                                                        ui.add_space(10.0);
-
-                                                        audio_meter(
-                                                            ui,
-                                                            &eng.master_out_consumer,
-                                                            &mut self.master_meter_state,
-                                                            egui::vec2(120.0, 16.0),
-                                                            false,
-                                                            egui::Color32::LIGHT_BLUE,
-                                                        );
-                                                    });
-                                                });
-                                            });
-
-                                            ui.add_space(50.0);
-
-                                            ui.vertical(|ui| {
-                                                ui.label(egui::RichText::new("Monitor")
-                                                        .size(11.0)
-                                                        .color(ui.visuals().weak_text_color()));
-
-                                                ui.add_space(4.0);
-
-                                                ui.horizontal(|ui| {
-                                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                                        let mut monitor_vol = eng.monitor_volume.load(std::sync::atomic::Ordering::Relaxed);
-
-                                                        if rotary_dial(ui, &mut monitor_vol, 0.0..=2.0, None).changed() {
-                                                            eng.monitor_volume.store(monitor_vol, std::sync::atomic::Ordering::Relaxed);
-                                                        }
-
-                                                        ui.add_space(10.0);
-
-                                                        audio_meter(
-                                                            ui,
-                                                            &eng.monitor_out_consumer,
-                                                            &mut self.monitor_meter_state,
-                                                            egui::vec2(120.0, 16.0),
-                                                            false,
-                                                            egui::Color32::LIGHT_BLUE,
-                                                        );
-                                                    });
-                                                });
-                                            });
-
-                                        });                                
-                                    }
-                                }
-                            }
-                        });
-                    });
-                });
+                render_bottom_tray(
+                    ui,
+                    &mut self.show_tray,
+                    self.engine.as_ref(),
+                    &mut self.master_meter_state,
+                    &mut self.monitor_meter_state,
+                );
             }
 
             self.toasts.draw(ctx);
