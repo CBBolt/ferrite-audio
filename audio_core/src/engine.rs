@@ -169,7 +169,17 @@ impl AudioEngine {
         mic_device_name: &str,
         master_output_name: &str,
         monitor_output_name: &str,
+        aux_channels: usize,
     ) -> Result<Self, anyhow::Error> {
+        const MAX_AUX_CHANNELS: usize = 6;
+        if aux_channels > MAX_AUX_CHANNELS {
+            return Err(anyhow::anyhow!(
+                "aux_channels ({}) exceeds maximum of {}",
+                aux_channels,
+                MAX_AUX_CHANNELS
+            ));
+        }
+
         let host = cpal::default_host();
         let mut channels = Vec::new();
 
@@ -191,12 +201,11 @@ impl AudioEngine {
         channels.push(mic_slot);
 
         // --- SLOTS 1 to 4: Auxiliary Channels (Initially empty/disabled in the pool) ---
-        for i in 1..=4 {
+        for i in 1..=aux_channels {
             let aux_slot = Self::create_channel_slot(&host, None, false)?;
             master_consumers_for_output.push(Arc::clone(&aux_slot.master_consumer));
             monitor_consumers_for_output.push(Arc::clone(&aux_slot.monitor_consumer));
             channels.push(aux_slot);
-            println!("Initialized empty Aux Channel Slot [{}] in pool.", i);
         }
 
         // 2. Setup Master Output Device (e.g., CABLE Input)

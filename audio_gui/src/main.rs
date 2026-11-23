@@ -35,7 +35,8 @@ pub struct ChannelStateData {
 
 pub struct AudioApp {
     pub engine: Option<Arc<Mutex<AudioEngine>>>,
-    pub meter_levels: [(f32, f32); 5],
+    pub channel_num: usize,
+    pub meter_levels: [(f32, f32); 7],
     pub master_meter_state: (f32, f32),
     pub monitor_meter_state: (f32, f32),
     pub effect_configs: Vec<EffectConfigState>,
@@ -60,7 +61,7 @@ pub struct AudioApp {
 
 impl AudioApp {
     pub fn new() -> Self {
-        let num_channels = 5; // Matching your 5-element meter_levels and effect_configs
+        let num_channels = 7; // Matching your 5-element meter_levels and effect_configs
         let channels: Vec<ChannelStateData> = (0..num_channels).map(|i| {
             let default_name = if i == 0 { "Microphone".to_string() } else { format!("Aux {}", i) };
             ChannelStateData {
@@ -71,7 +72,8 @@ impl AudioApp {
 
         let mut app = Self {
             engine: None,
-            meter_levels: [(0.0, 0.0); 5],
+            channel_num: 0,
+            meter_levels: [(0.0, 0.0); 7],
             master_meter_state: (0.0, 0.0),
             monitor_meter_state: (0.0, 0.0),
             effect_configs: vec![EffectConfigState::default(); 5],
@@ -125,7 +127,8 @@ impl AudioApp {
     }
 
     pub fn start_engine(&mut self) {
-        match AudioEngine::start(&self.selected_input, "CABLE Input", &self.selected_monitor) {
+        let aux_count = self.channel_num.clamp(0, 6);
+        match AudioEngine::start(&self.selected_input, "CABLE Input", &self.selected_monitor, aux_count) {
             Ok(engine) => {
                 self.engine = Some(Arc::new(Mutex::new(engine)));
                 self.error_message = None;
@@ -335,7 +338,7 @@ impl eframe::App for AudioApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
 
-                if render_start_menu(ui) {
+                if render_start_menu(ui, &mut self.channel_num) {
                     self.start_engine();
                 }
             }
