@@ -14,38 +14,32 @@ pub struct AppTheme {
     pub text_muted: egui::Color32,
     pub icon_default: egui::Color32,
     pub icon_hover: egui::Color32,
-    pub active_green: egui::Color32,
-    pub inactive_red: egui::Color32,
 }
 
 impl AppTheme {
     pub fn dark() -> Self {
         Self {
             mode: ThemeMode::Dark,
-            card_fill: egui::Color32::from_rgb(24, 24, 27),          // Zinc 900
+            card_fill: egui::Color32::from_rgb(33, 33, 33),          // Zinc 900
             row_hover_fill: egui::Color32::from_rgb(63, 63, 70),    // Zinc 700
             row_selected_fill: egui::Color32::from_rgb(39, 39, 42), // Zinc 800
             text_primary: egui::Color32::from_rgb(244, 244, 245),   // Zinc 100
             text_muted: egui::Color32::from_rgb(161, 161, 170),     // Zinc 400
             icon_default: egui::Color32::from_rgb(161, 161, 170),
             icon_hover: egui::Color32::from_rgb(244, 244, 245),
-            active_green: egui::Color32::from_rgb(52, 235, 91),
-            inactive_red: egui::Color32::from_rgb(239, 68, 68),
         }
     }
 
     pub fn light() -> Self {
         Self {
             mode: ThemeMode::Light,
-            card_fill: egui::Color32::from_rgb(244, 244, 245),       // Zinc 100
+            card_fill: egui::Color32::from_rgb(240, 240, 240),       // Zinc 100
             row_hover_fill: egui::Color32::from_rgb(212, 212, 216),  // Zinc 300
             row_selected_fill: egui::Color32::from_rgb(228, 228, 231), // Zinc 200
             text_primary: egui::Color32::from_rgb(24, 24, 27),       // Zinc 900
             text_muted: egui::Color32::from_rgb(113, 113, 122),      // Zinc 500
             icon_default: egui::Color32::from_rgb(82, 82, 91),       // Zinc 600
             icon_hover: egui::Color32::from_rgb(24, 24, 27),         // Zinc 900
-            active_green: egui::Color32::from_rgb(22, 163, 74),
-            inactive_red: egui::Color32::from_rgb(220, 38, 38),
         }
     }
 

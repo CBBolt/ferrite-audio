@@ -1,4 +1,5 @@
 use std::process::Command;
+use cpal::traits::{DeviceTrait, HostTrait};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -52,4 +53,23 @@ pub fn set_voicemeeter_devices_enabled(enable: bool) -> Result<(), Box<dyn std::
     }
 
     Ok(())
+}
+
+/// Checks if virtual audio cables (like VB-Cable or Voicemeeter) are present on the system.
+pub fn verify_virtual_drivers() -> bool {
+    let host = cpal::default_host();
+    let mut found = false;
+
+    if let Ok(devices) = host.output_devices() {
+        for dev in devices {
+            if let Ok(name) = dev.name() {
+                let lower = name.to_lowercase();
+                if lower.contains("cable input") || lower.contains("voicemeeter") {
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+    found
 }

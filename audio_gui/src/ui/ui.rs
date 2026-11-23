@@ -1,5 +1,17 @@
 use crate::theme::{app_theme};
 
+pub fn load_icon(png_bytes: &[u8]) -> egui::IconData {
+    let img = image::load_from_memory(png_bytes)
+        .expect("Failed to decode icon image")
+        .into_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    }
+}
+
 pub struct PopoutConfig {
     pub width: Option<f32>,
     pub offset: egui::Vec2,
@@ -52,7 +64,7 @@ pub fn render_popout<R>(
             let frame_response = egui::Frame::default()
                 .fill(theme.card_fill) // Zinc 900
                 .rounding(8.0)
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(63, 63, 70))) // Zinc 700
+                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(63, 63, 70))) // Zinc 700
                 .inner_margin(8.0)
                 .shadow(egui::Shadow {
                     offset: egui::vec2(0.0, 4.0),
@@ -82,6 +94,89 @@ pub fn render_popout<R>(
         });
 
     inner_result
+}
+
+#[derive(Clone, Debug)]
+pub struct YesNoPopupConfig {
+    pub title: String,
+    pub heading: String,
+    pub body: String,
+    pub download_url: Option<String>,
+    pub link_label: String,
+    pub yes_label: String,
+    pub no_label: String,
+    pub size: [f32; 2],
+    pub default_on_close: bool,
+}
+
+impl Default for YesNoPopupConfig {
+    fn default() -> Self {
+        Self {
+            title: "Confirm".to_string(),
+            heading: String::new(),
+            body: String::new(),
+            download_url: None,
+            link_label: "Open Link".to_string(),
+            yes_label: "Yes".to_string(),
+            no_label: "No".to_string(),
+            size: [440.0, 220.0],
+            default_on_close: false,
+        }
+    }
+}
+
+pub fn show_yes_no_viewport(
+    ctx: &egui::Context,
+    id_salt: &str,
+    config: &YesNoPopupConfig,
+) -> Option<bool> {
+    let mut answer = None;
+    let icon = load_icon(include_bytes!("../../assets/icon.png"));
+
+    let builder = egui::ViewportBuilder::default()
+        .with_title(&config.title)
+        .with_inner_size(config.size)
+        .with_resizable(false)
+        .with_icon(icon)
+        .with_always_on_top();
+
+    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id_salt), builder, |ui_ctx, _class| {
+        egui::CentralPanel::default().show(ui_ctx, |ui| {
+            if !config.heading.is_empty() {
+                ui.add_space(6.0);
+                ui.heading(&config.heading);
+            }
+            if !config.body.is_empty() {
+                ui.add_space(8.0);
+                ui.label(&config.body);
+            }
+            if let Some(ref url) = config.download_url {
+                ui.add_space(8.0);
+                if ui.link(&config.link_label).clicked() {
+                    ui_ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                if ui.button(&config.yes_label).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(&config.no_label).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+
+        if ui_ctx.input(|i| i.viewport().close_requested()) && answer.is_none() {
+            answer = Some(config.default_on_close);
+        }
+    });
+
+    answer
 }
 
 pub fn horizontal_line(
@@ -122,35 +217,6 @@ pub fn vertical_line(
     }
 
     response
-}
-
-pub fn radio_select<T: PartialEq + Clone>(
-    ui: &mut egui::Ui,
-    id_source: impl std::hash::Hash,
-    current_value: &mut T,
-    options: &[(T, String)], // Pairs of (Value, Display Label)
-) -> bool {
-    let mut changed = false;
-
-    // Find the label for the currently selected value to display on the button
-    let current_label = options
-        .iter()
-        .find(|(val, _)| val == current_value)
-        .map(|(_, label)| label.as_str())
-        .unwrap_or("Select...");
-
-    egui::ComboBox::from_id_source(id_source)
-        .selected_text(current_label)
-        .show_ui(ui, |ui| {
-            for (val, label) in options {
-                let response = ui.radio_value(current_value, val.clone(), label);
-                if response.changed() {
-                    changed = true;
-                }
-            }
-        });
-
-    changed
 }
 
 pub fn icon_button(
@@ -241,7 +307,7 @@ pub fn icon_toggle_button(
     let is_hovered = response.hovered() || ui.rect_contains_pointer(rect);
 
     let (fill_color, icon_tint) = if use_bg_tint {
-        let accent = custom_tint_on.unwrap_or(theme.active_green);
+        let accent = custom_tint_on.unwrap_or(theme.icon_hover);
 
         let bg = if *active {
             accent
@@ -285,7 +351,7 @@ pub fn icon_toggle_button(
         ui.painter().rect_stroke(
             rect,
             rounding,
-            egui::Stroke::new(1.5, theme.text_primary),
+            egui::Stroke::new(1.5_f32, theme.text_primary),
         );
     }
 

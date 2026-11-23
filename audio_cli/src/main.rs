@@ -1,11 +1,11 @@
 
 mod utils;
 
-use utils::{verify_virtual_drivers, prompt_user};
+use utils::{prompt_user};
 use audio_core::{
     AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
     DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
-    BitcrusherEffect, TremoloEffect, set_voicemeeter_devices_enabled
+    BitcrusherEffect, TremoloEffect, set_voicemeeter_devices_enabled, verify_virtual_drivers
 };
 
 use std::io::{self, Write};

@@ -1,19 +1,28 @@
-mod elements;
 mod ui;
 mod theme;
 
-use audio_core::{AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
-    DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
-    BitcrusherEffect, TremoloEffect, EffectConfigState, open_win11_volume_mixer
-};
-
-use elements::{rotary_dial, audio_meter, channel_strip_ui};
-use ui::{radio_select, icon_toggle_button, icon_button};
-use theme::{set_app_theme, app_theme, is_dark, ThemeMode};
-
+use std::time::Duration;
+use std::thread;
 use cpal::traits::{DeviceTrait, HostTrait};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
+
+use audio_core::{AudioEngine, EffectConfigState, open_win11_volume_mixer, 
+    verify_virtual_drivers, set_voicemeeter_devices_enabled
+};
+
+/*
+TODO:
+
+Nice to have:
+
+Add config file for saving slots / logic?
+
+*/
+
+use ui::{rotary_dial, audio_meter, channel_strip_ui, icon_toggle_button, icon_button, load_icon, 
+    show_yes_no_viewport, YesNoPopupConfig, ToastKind, ToastManager};
+use theme::{set_app_theme, app_theme, is_dark, ThemeMode};
 
 pub struct ChannelStateData {
     pub name: String,
@@ -30,6 +39,12 @@ pub struct AudioApp {
 
     pub show_settings: bool,
     pub show_tray: bool,
+    pub drivers_ok: bool,
+    pub checked_virtual_drivers: bool,
+    pub uac_choice: Option<bool>,
+    pub uac_prompt_done: bool,
+    pub continue_anyway_choice: Option<bool>,
+    pub toasts: ToastManager,
     
     // Hardware device caching & selections
     pub input_devices: Vec<String>,
@@ -60,6 +75,12 @@ impl AudioApp {
 
             show_settings: false,
             show_tray: true,
+            drivers_ok: false,
+            checked_virtual_drivers: false,
+            uac_choice: None,
+            uac_prompt_done: false,
+            continue_anyway_choice: None,
+            toasts: ToastManager::new(),
 
             input_devices: Vec::new(),
             output_devices: Vec::new(),
@@ -219,7 +240,7 @@ impl eframe::App for AudioApp {
                             let mut aux_actions: Vec<(usize, Option<String>, bool, bool, bool)> = Vec::new();
 
                             // Loop through the aux slots (skipping index 0, which is the main mic)
-                            for (i, slot) in eng.channels.iter().enumerate() {
+                            for i in 0..eng.channels.len() {
                                 while self.effect_configs.len() <= i {
                                     self.effect_configs.push(EffectConfigState::default());
                                 }
@@ -269,7 +290,7 @@ impl eframe::App for AudioApp {
 
                             for (i, start_opt, stop_flag, disable_flag, enable_flag) in aux_actions {
                                 if stop_flag {
-                                    eng.stop_channel(i, false);
+                                   let _ = eng.stop_channel(i, false);
                                 }
                                 if let Some(dev_name) = start_opt {
                                     let _ = eng.start_channel(i, &dev_name);
@@ -284,12 +305,98 @@ impl eframe::App for AudioApp {
                     });
                 });
             } else {
-                // Engine hasn't started yet
+                // 1. Run the initial check once on first frame
+                if !self.checked_virtual_drivers {
+                    self.checked_virtual_drivers = true;
+                    println!("Checking for virtual audio drivers (VB-Cable / Voicemeeter)...");
+                    self.drivers_ok = verify_virtual_drivers();
+
+                    if self.drivers_ok {
+                        println!("✅ Virtual audio drivers are active and ready.");
+                        self.toasts.push(ctx, ToastKind::Success, "Virtual audio drivers are active and ready", 3.0);
+                    } else {
+                        println!("⚠️ Virtual audio devices appear to be hidden or disabled.");
+                        self.toasts.push(ctx, ToastKind::Warning, "Virtual audio devices appear to be hidden or disabled", 3.0);
+                    }
+                }
+
+                // 2. Show UAC prompt once if drivers aren't ready and UAC hasn't been handled yet
+                if !self.drivers_ok && !self.uac_prompt_done && self.uac_choice.is_none() {
+                    self.uac_choice = show_yes_no_viewport(
+                        ctx,
+                        "uac_prompt",
+                        &YesNoPopupConfig {
+                            title: "Audio Setup".into(),
+                            heading: "Virtual Audio Drivers Disabled".into(),
+                            body: "Virtual audio devices appear to be hidden or disabled.\n\nWould you like to request administrator access (UAC) to enable them?".into(),
+                            yes_label: "Request Admin (Yes)".into(),
+                            no_label: "Skip (No)".into(),
+                            ..Default::default()
+                        },
+                    );
+                }
+
+                // 3. Handle BOTH Yes and No when uac_choice is answered
+                if let Some(wants_admin) = self.uac_choice.take() {
+                    self.uac_prompt_done = true;
+
+                    if wants_admin {
+                        println!("Enabling virtual audio devices (UAC prompt incoming)...");
+                        if let Err(e) = set_voicemeeter_devices_enabled(true) {
+                            eprintln!("❌ Failed to enable devices: {}", e);
+                            self.toasts.push(ctx, ToastKind::Error, format!("Failed to enable devices: {}", e), 3.0);
+                        } else {
+                            println!("Waiting for Windows to register audio endpoints...");
+                            self.toasts.push(ctx, ToastKind::Info, "Waiting for Windows to register audio endpoints...", 3.0);
+                            thread::sleep(Duration::from_secs(4));
+                        }
+                        self.drivers_ok = verify_virtual_drivers();
+                        if self.drivers_ok {
+                            println!("✅ Virtual audio drivers are active and ready.");
+                            self.toasts.push(ctx, ToastKind::Success, "Virtual audio drivers are active and ready", 3.0);
+                        }
+                    } else {
+                        println!("Skipping UAC elevation.");
+                    }
+                }
+
+                // 4. If still missing after UAC step finishes, show the warning prompt once
+                if !self.drivers_ok && self.uac_prompt_done && self.continue_anyway_choice.is_none() {
+                    println!("\n⚠️  WARNING: Virtual Audio Cable (VB-Cable) or Voicemeeter not detected!");
+                    println!("   The master routing output ('CABLE Input') requires VB-Cable to function properly.");
+                    println!("   You can download it free from: https://vb-audio.com/Cable/");
+
+                    self.continue_anyway_choice = show_yes_no_viewport(
+                        ctx,
+                        "missing_driver_prompt",
+                        &YesNoPopupConfig {
+                            title: "Virtual Audio Warning".into(),
+                            heading: "Virtual Audio Cable Not Detected".into(),
+                            body: "The master routing output ('CABLE Input') requires VB-Cable or Voicemeeter to function properly.\n\nDo you still want to attempt starting the engine anyway?".into(),
+                            download_url: Some("https://vb-audio.com/Cable/".into()),
+                            link_label: "Open VB-Cable Download Page".into(),
+                            yes_label: "Start Anyway".into(),
+                            no_label: "Exit Setup".into(),
+                            size: [460.0, 240.0],
+                            ..Default::default()
+                        },
+                    );
+                }
+
+                if self.continue_anyway_choice == Some(false) {
+                    println!("Exiting setup. Please install VB-Cable and try again.");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+
                 ui.centered_and_justified(|ui| {
                     if ui.button("🚀 Launch Audio Engine").clicked() {
                         self.start_engine();
                     }
                 });
+            }
+
+            if let Some(err) = self.error_message.take() {
+                self.toasts.push(ctx, ToastKind::Error, format!("Error: {err}"), 3.0);
             }
 
             // --- SETTINGS & HOT-SWAP MODAL POPUP ---
@@ -317,7 +424,7 @@ impl eframe::App for AudioApp {
                 }
 
                 let mut open = true;
-                egui::Window::new("⚙️ Audio Hardware Settings")
+                egui::Window::new("Audio Hardware Settings")
                     .open(&mut open)
                     .collapsible(false)
                     .resizable(false)
@@ -356,11 +463,6 @@ impl eframe::App for AudioApp {
 
                         ui.add_space(15.0);
 
-                        if let Some(ref err) = self.error_message {
-                            ui.colored_label(egui::Color32::RED, format!("❌ {}", err));
-                            ui.add_space(10.0);
-                        }
-
                         ui.horizontal(|ui| {
                             // Hot-swap / Apply button
                             if ui.button("Apply Changes").clicked() {
@@ -383,9 +485,9 @@ impl eframe::App for AudioApp {
                     ui.add_space(60.0);
                     let theme = app_theme(ui.ctx());
 
-                    let mut frame = egui::Frame::default()
+                    let frame = egui::Frame::default()
                         .fill(theme.card_fill.gamma_multiply(0.5))
-                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 75, 90)))
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 75, 90)))
                         .rounding(8.0)
                         .inner_margin(egui::Margin::symmetric(8.0, 4.0));
 
@@ -418,7 +520,7 @@ impl eframe::App for AudioApp {
                                 ui.add_space(20.0);
 
                                 if let Some(ref engine_arc) = self.engine {
-                                    if let Ok(mut eng) = engine_arc.lock() {
+                                    if let Ok(eng) = engine_arc.lock() {
                                         ui.horizontal(|ui| {
                                             ui.vertical(|ui| {
                                                 ui.label(egui::RichText::new("Master")
@@ -488,16 +590,21 @@ impl eframe::App for AudioApp {
                     });
                 });
             }
+
+            self.toasts.draw(ctx);
         });
     }
 }
 
 fn main() -> eframe::Result<()> {
+    let icon = load_icon(include_bytes!("../assets/icon.png"));
+
     // Configure native window properties
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([650.0, 450.0]) // Starting window dimensions
-            .with_min_inner_size([500.0, 350.0]),
+            .with_min_inner_size([500.0, 350.0])
+            .with_icon(icon),
         ..Default::default()
     };
 
