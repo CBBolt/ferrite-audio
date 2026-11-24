@@ -1,19 +1,16 @@
+use serde::{Deserialize, Serialize};
 use std::any::Any;
+use std::f32::consts::PI;
 
-/*
-TODO 
-
-Cleanup audio effects / add additional ones?
-
-*/ 
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectTypeSelection {
     Gain,
     Limiter,
+    NoiseGate,
     LowPass,
     HighPass,
     Delay,
+    Chorus,
     Varispeed,
     RingMod,
     Bitcrusher,
@@ -22,13 +19,30 @@ pub enum EffectTypeSelection {
 }
 
 impl EffectTypeSelection {
+    pub const ALL: [Self; 12] = [
+        Self::Gain,
+        Self::Limiter,
+        Self::NoiseGate,
+        Self::LowPass,
+        Self::HighPass,
+        Self::Delay,
+        Self::Chorus,
+        Self::Varispeed,
+        Self::RingMod,
+        Self::Bitcrusher,
+        Self::Tremolo,
+        Self::Distortion,
+    ];
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Gain => "Gain",
             Self::Limiter => "Limiter",
+            Self::NoiseGate => "Noise Gate",
             Self::LowPass => "Low-Pass Filter",
             Self::HighPass => "High-Pass Filter",
-            Self::Delay => "Delay Effect",
+            Self::Delay => "Delay",
+            Self::Chorus => "Chorus",
             Self::Varispeed => "Varispeed",
             Self::RingMod => "Ring Modulator",
             Self::Bitcrusher => "Bitcrusher",
@@ -38,16 +52,66 @@ impl EffectTypeSelection {
     }
 }
 
-/// 2. UI Configuration State holding slider values
-#[derive(Clone, Copy)]
+/// Serializable effect configuration for JSON config files and presets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "params")]
+pub enum EffectConfig {
+    Gain { gain: f32 },
+    Limiter { threshold: f32 },
+    NoiseGate { threshold: f32, release_ms: f32 },
+    LowPass { cutoff: f32 },
+    HighPass { cutoff: f32 },
+    Delay { delay_ms: f32, feedback: f32, mix: f32 },
+    Chorus { rate: f32, depth_ms: f32, mix: f32 },
+    Varispeed { speed: f32 },
+    RingMod { frequency: f32 },
+    Bitcrusher { bit_depth: u32, downsample_factor: usize },
+    Tremolo { rate: f32, depth: f32 },
+    Distortion { drive: f32 },
+}
+
+impl EffectConfig {
+    pub fn into_effect(&self) -> Box<dyn AudioEffect> {
+        match *self {
+            Self::Gain { gain } => Box::new(GainEffect::new(gain)),
+            Self::Limiter { threshold } => Box::new(LimiterEffect::new(threshold)),
+            Self::NoiseGate { threshold, release_ms } => {
+                Box::new(NoiseGateEffect::new(threshold, release_ms))
+            }
+            Self::LowPass { cutoff } => Box::new(LowPassFilter::new(cutoff)),
+            Self::HighPass { cutoff } => Box::new(HighPassFilter::new(cutoff)),
+            Self::Delay { delay_ms, feedback, mix } => {
+                Box::new(DelayEffect::new(delay_ms, feedback, mix))
+            }
+            Self::Chorus { rate, depth_ms, mix } => {
+                Box::new(ChorusEffect::new(rate, depth_ms, mix))
+            }
+            Self::Varispeed { speed } => Box::new(VarispeedEffect::new(speed)),
+            Self::RingMod { frequency } => Box::new(RingModulator::new(frequency)),
+            Self::Bitcrusher { bit_depth, downsample_factor } => {
+                Box::new(BitcrusherEffect::new(bit_depth, downsample_factor))
+            }
+            Self::Tremolo { rate, depth } => Box::new(TremoloEffect::new(rate, depth)),
+            Self::Distortion { drive } => Box::new(DistortionEffect::new(drive)),
+        }
+    }
+}
+
+/// UI configuration state holding slider values in the frontend.
+#[derive(Debug, Clone, Copy)]
 pub struct EffectConfigState {
     pub selected_type: EffectTypeSelection,
     pub gain_val: f32,
     pub limiter_val: f32,
+    pub gate_threshold: f32,
+    pub gate_release_ms: f32,
     pub cutoff_val: f32,
     pub delay_ms: f32,
     pub delay_fb: f32,
     pub delay_mix: f32,
+    pub chorus_rate: f32,
+    pub chorus_depth_ms: f32,
+    pub chorus_mix: f32,
     pub speed_val: f32,
     pub freq_val: f32,
     pub bits_val: u32,
@@ -63,10 +127,15 @@ impl Default for EffectConfigState {
             selected_type: EffectTypeSelection::Gain,
             gain_val: 1.0,
             limiter_val: 0.95,
+            gate_threshold: 0.02,
+            gate_release_ms: 80.0,
             cutoff_val: 0.5,
             delay_ms: 250.0,
             delay_fb: 0.4,
             delay_mix: 0.3,
+            chorus_rate: 1.2,
+            chorus_depth_ms: 4.0,
+            chorus_mix: 0.35,
             speed_val: 1.0,
             freq_val: 40.0,
             bits_val: 8,
@@ -78,23 +147,75 @@ impl Default for EffectConfigState {
     }
 }
 
+impl EffectConfigState {
+    /// Converts the currently selected UI sliders into a serializable `EffectConfig`.
+    pub fn to_effect_config(&self) -> EffectConfig {
+        match self.selected_type {
+            EffectTypeSelection::Gain => EffectConfig::Gain { gain: self.gain_val },
+            EffectTypeSelection::Limiter => EffectConfig::Limiter {
+                threshold: self.limiter_val,
+            },
+            EffectTypeSelection::NoiseGate => EffectConfig::NoiseGate {
+                threshold: self.gate_threshold,
+                release_ms: self.gate_release_ms,
+            },
+            EffectTypeSelection::LowPass => EffectConfig::LowPass {
+                cutoff: self.cutoff_val,
+            },
+            EffectTypeSelection::HighPass => EffectConfig::HighPass {
+                cutoff: self.cutoff_val,
+            },
+            EffectTypeSelection::Delay => EffectConfig::Delay {
+                delay_ms: self.delay_ms,
+                feedback: self.delay_fb,
+                mix: self.delay_mix,
+            },
+            EffectTypeSelection::Chorus => EffectConfig::Chorus {
+                rate: self.chorus_rate,
+                depth_ms: self.chorus_depth_ms,
+                mix: self.chorus_mix,
+            },
+            EffectTypeSelection::Varispeed => EffectConfig::Varispeed {
+                speed: self.speed_val,
+            },
+            EffectTypeSelection::RingMod => EffectConfig::RingMod {
+                frequency: self.freq_val,
+            },
+            EffectTypeSelection::Bitcrusher => EffectConfig::Bitcrusher {
+                bit_depth: self.bits_val,
+                downsample_factor: self.downsample_val,
+            },
+            EffectTypeSelection::Tremolo => EffectConfig::Tremolo {
+                rate: self.tremolo_rate,
+                depth: self.tremolo_depth,
+            },
+            EffectTypeSelection::Distortion => EffectConfig::Distortion {
+                drive: self.distortion_drive,
+            },
+        }
+    }
+}
+
 /// Trait for audio effects (stateful or stateless DSP processing).
 pub trait AudioEffect: Send + Sync {
     fn process(&mut self, sample: f32) -> f32;
     fn reset(&mut self);
     fn name(&self) -> &'static str;
+    fn to_config(&self) -> Option<EffectConfig> {
+        None
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
-/// A standard Gain/Trim effect with safety clamping.
+// --- 1. Gain ---
+
 pub struct GainEffect {
     pub gain: f32,
 }
 
 impl GainEffect {
-    pub fn new(gain: f32) -> Self { 
+    pub fn new(gain: f32) -> Self {
         Self {
-            // Clamped between 0.0 and 4.0 (+12dB max boost)
             gain: gain.clamp(0.0, 4.0),
         }
     }
@@ -102,15 +223,18 @@ impl GainEffect {
 
 impl AudioEffect for GainEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        sample * self.gain
+        sample * self.gain.clamp(0.0, 4.0)
     }
 
     fn reset(&mut self) {}
-
     fn name(&self) -> &'static str { "Gain" }
-
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::Gain { gain: self.gain })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
+
+// --- 2. Limiter ---
 
 pub struct LimiterEffect {
     pub threshold: f32,
@@ -119,96 +243,89 @@ pub struct LimiterEffect {
 impl LimiterEffect {
     pub fn new(threshold: f32) -> Self {
         Self {
-            threshold: threshold.clamp(0.1, 1.0),
+            threshold: threshold.clamp(0.05, 1.0),
         }
     }
 }
 
 impl AudioEffect for LimiterEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        sample.clamp(-self.threshold, self.threshold)
+        let t = self.threshold.clamp(0.05, 1.0);
+        sample.clamp(-t, t)
     }
 
     fn reset(&mut self) {}
-
     fn name(&self) -> &'static str { "Limiter" }
-
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::Limiter {
+            threshold: self.threshold,
+        })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
-pub struct DelayEffect {
-    buffer: Vec<f32>,
-    write_index: usize,
+// --- 3. Noise Gate ---
+
+pub struct NoiseGateEffect {
+    pub threshold: f32,
+    pub release_ms: f32,
+    envelope: f32,
     sample_rate: f32,
-    
-    // Make these pub so your egui sliders can mutate them directly!
-    pub delay_ms: f32,
-    pub feedback: f32,
-    pub mix: f32,
 }
 
-impl DelayEffect {
-    pub fn new(delay_ms: f32, feedback: f32, mix: f32) -> Self {
-        Self::with_sample_rate(delay_ms, feedback, mix, 44100.0)
+impl NoiseGateEffect {
+    pub fn new(threshold: f32, release_ms: f32) -> Self {
+        Self::with_sample_rate(threshold, release_ms, 44100.0)
     }
 
-    pub fn with_sample_rate(delay_ms: f32, feedback: f32, mix: f32, sample_rate: f32) -> Self {
-        let sample_rate = sample_rate.max(1.0);
-        
-        // Preallocate a fixed maximum buffer (e.g., 5 seconds max) so the user 
-        // can slide the delay up to 5000ms safely without reallocating or crashing.
-        let max_sec = 5.0;
-        let max_samples = (sample_rate * max_sec) as usize;
-
+    pub fn with_sample_rate(threshold: f32, release_ms: f32, sample_rate: f32) -> Self {
         Self {
-            buffer: vec![0.0; max_samples],
-            write_index: 0,
-            sample_rate,
-            delay_ms: delay_ms.clamp(1.0, 5000.0),
-            feedback: feedback.clamp(0.0, 0.95),
-            mix: mix.clamp(0.0, 1.0),
+            threshold: threshold.clamp(0.0, 0.5),
+            release_ms: release_ms.clamp(5.0, 1000.0),
+            envelope: 0.0,
+            sample_rate: sample_rate.max(1.0),
         }
     }
 }
 
-impl AudioEffect for DelayEffect {
+impl AudioEffect for NoiseGateEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        let len = self.buffer.len();
-        if len == 0 { return sample; }
+        let level = sample.abs();
+        let release_samples = ((self.release_ms / 1000.0) * self.sample_rate).max(1.0);
+        let coeff = 1.0 - (-1.0 / release_samples).exp();
 
-        // Dynamically compute delay samples from our live slider `delay_ms`
-        let target_delay_samples = ((self.delay_ms / 1000.0) * self.sample_rate) as usize;
-        let delay_samples = target_delay_samples.clamp(1, len - 1);
+        if level > self.envelope {
+            self.envelope = level;
+        } else {
+            self.envelope += coeff * (level - self.envelope);
+        }
 
-        let read_index = (self.write_index + len - delay_samples) % len;
-        let delayed_sample = self.buffer[read_index];
+        let gain = if self.envelope >= self.threshold.clamp(0.0, 0.5) {
+            1.0
+        } else {
+            0.0
+        };
 
-        let output = sample + delayed_sample * self.feedback;
-        
-        self.buffer[self.write_index] = output;
-        self.write_index = (self.write_index + 1) % len;
-
-        sample * (1.0 - self.mix) + output * self.mix
+        sample * gain
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
-        self.write_index = 0;
+        self.envelope = 0.0;
     }
 
-    fn name(&self) -> &'static str { "Delay" }
-
+    fn name(&self) -> &'static str { "Noise Gate" }
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::NoiseGate {
+            threshold: self.threshold,
+            release_ms: self.release_ms,
+        })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
-// impl LowPassFilter {
-//     /// Cutoff factor from ~0.0 (heavy filtering) to 1.0 (bypass)
-//     pub cutoff: f32,
-//     prev_sample: f32,
-// }
+// --- 4. Low-Pass Filter ---
 
 pub struct LowPassFilter {
-    /// Cutoff factor from ~0.0 (heavy filtering) to 1.0 (bypass)
     pub cutoff: f32,
     prev_sample: f32,
 }
@@ -235,12 +352,17 @@ impl AudioEffect for LowPassFilter {
     }
 
     fn name(&self) -> &'static str { "Low Pass Filter" }
-
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::LowPass {
+            cutoff: self.cutoff,
+        })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
+// --- 5. High-Pass Filter ---
+
 pub struct HighPassFilter {
-    /// Cutoff factor from 0.0 (bypass) toward 0.99 (heavy high-pass)
     pub cutoff: f32,
     prev_input: f32,
     prev_output: f32,
@@ -271,55 +393,280 @@ impl AudioEffect for HighPassFilter {
     }
 
     fn name(&self) -> &'static str { "High Pass Filter" }
-
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::HighPass {
+            cutoff: self.cutoff,
+        })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
-pub struct TremoloEffect {
-    pub rate: f32,  // Speed of the wobble (Hz)
-    pub depth: f32, // Intensity (0.0 to 1.0)
+// --- 6. Delay ---
+
+pub struct DelayEffect {
+    buffer: Vec<f32>,
+    write_index: usize,
+    sample_rate: f32,
+    pub delay_ms: f32,
+    pub feedback: f32,
+    pub mix: f32,
+}
+
+impl DelayEffect {
+    pub fn new(delay_ms: f32, feedback: f32, mix: f32) -> Self {
+        Self::with_sample_rate(delay_ms, feedback, mix, 44100.0)
+    }
+
+    pub fn with_sample_rate(delay_ms: f32, feedback: f32, mix: f32, sample_rate: f32) -> Self {
+        let sample_rate = sample_rate.max(1.0);
+        let max_sec = 5.0;
+        let max_samples = ((sample_rate * max_sec) as usize).max(2);
+
+        Self {
+            buffer: vec![0.0; max_samples],
+            write_index: 0,
+            sample_rate,
+            delay_ms: delay_ms.clamp(1.0, 5000.0),
+            feedback: feedback.clamp(0.0, 0.95),
+            mix: mix.clamp(0.0, 1.0),
+        }
+    }
+}
+
+impl AudioEffect for DelayEffect {
+    fn process(&mut self, sample: f32) -> f32 {
+        let len = self.buffer.len();
+        if len < 2 {
+            return sample;
+        }
+
+        let delay_ms = self.delay_ms.clamp(1.0, 5000.0);
+        let feedback = self.feedback.clamp(0.0, 0.95);
+        let mix = self.mix.clamp(0.0, 1.0);
+
+        let target_delay_samples = ((delay_ms / 1000.0) * self.sample_rate) as usize;
+        let delay_samples = target_delay_samples.clamp(1, len - 1);
+
+        let read_index = (self.write_index + len - delay_samples) % len;
+        let delayed_sample = self.buffer[read_index];
+
+        let output = sample + delayed_sample * feedback;
+        self.buffer[self.write_index] = output;
+        self.write_index = (self.write_index + 1) % len;
+
+        sample * (1.0 - mix) + output * mix
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_index = 0;
+    }
+
+    fn name(&self) -> &'static str { "Delay" }
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::Delay {
+            delay_ms: self.delay_ms,
+            feedback: self.feedback,
+            mix: self.mix,
+        })
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+}
+
+// --- 7. Chorus ---
+
+pub struct ChorusEffect {
+    buffer: Vec<f32>,
+    write_index: usize,
+    phase: f32,
+    sample_rate: f32,
+    pub rate: f32,
+    pub depth_ms: f32,
+    pub mix: f32,
+}
+
+impl ChorusEffect {
+    pub fn new(rate: f32, depth_ms: f32, mix: f32) -> Self {
+        Self::with_sample_rate(rate, depth_ms, mix, 44100.0)
+    }
+
+    pub fn with_sample_rate(rate: f32, depth_ms: f32, mix: f32, sample_rate: f32) -> Self {
+        let sample_rate = sample_rate.max(1.0);
+        // Up to ~60ms max buffer for modulated chorus delay
+        let max_samples = ((sample_rate * 0.06) as usize).max(64);
+
+        Self {
+            buffer: vec![0.0; max_samples],
+            write_index: 0,
+            phase: 0.0,
+            sample_rate,
+            rate: rate.clamp(0.05, 10.0),
+            depth_ms: depth_ms.clamp(0.5, 25.0),
+            mix: mix.clamp(0.0, 1.0),
+        }
+    }
+}
+
+impl AudioEffect for ChorusEffect {
+    fn process(&mut self, sample: f32) -> f32 {
+        let len = self.buffer.len();
+        if len < 4 {
+            return sample;
+        }
+
+        let rate = self.rate.clamp(0.05, 10.0);
+        let depth_ms = self.depth_ms.clamp(0.5, 25.0);
+        let mix = self.mix.clamp(0.0, 1.0);
+
+        self.buffer[self.write_index] = sample;
+
+        let lfo = 0.5 * (1.0 + self.phase.sin()); // 0.0..=1.0
+        let base_ms = 12.0;
+        let mod_delay_samples =
+            (((base_ms + lfo * depth_ms) / 1000.0) * self.sample_rate).clamp(1.0, (len - 2) as f32);
+
+        let read_pos = (self.write_index as f32 + len as f32 - mod_delay_samples) % (len as f32);
+        let idx0 = read_pos as usize % len;
+        let idx1 = (idx0 + 1) % len;
+        let frac = read_pos - read_pos.floor();
+
+        let wet = self.buffer[idx0] * (1.0 - frac) + self.buffer[idx1] * frac;
+        self.write_index = (self.write_index + 1) % len;
+
+        self.phase += (2.0 * PI * rate) / self.sample_rate;
+        if self.phase >= 2.0 * PI {
+            self.phase -= 2.0 * PI;
+        }
+
+        sample * (1.0 - mix) + wet * mix
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_index = 0;
+        self.phase = 0.0;
+    }
+
+    fn name(&self) -> &'static str { "Chorus" }
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::Chorus {
+            rate: self.rate,
+            depth_ms: self.depth_ms,
+            mix: self.mix,
+        })
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+}
+
+// --- 8. Varispeed ---
+
+pub struct VarispeedEffect {
+    buffer: Vec<f32>,
+    write_idx: usize,
+    read_idx: f32,
+    pub speed: f32,
+}
+
+impl VarispeedEffect {
+    pub fn new(speed: f32) -> Self {
+        let max_samples = 88200;
+        Self {
+            buffer: vec![0.0; max_samples],
+            write_idx: 0,
+            read_idx: 4000.0,
+            speed: speed.clamp(0.5, 2.0),
+        }
+    }
+}
+
+impl AudioEffect for VarispeedEffect {
+    fn process(&mut self, sample: f32) -> f32 {
+        let len = self.buffer.len();
+        let buf_len = len as f32;
+        let speed = self.speed.clamp(0.5, 2.0);
+
+        self.buffer[self.write_idx] = sample;
+        self.write_idx = (self.write_idx + 1) % len;
+
+        let idx0 = (self.read_idx as usize) % len;
+        let idx1 = (idx0 + 1) % len;
+        let frac = self.read_idx - self.read_idx.floor();
+
+        let output = self.buffer[idx0] * (1.0 - frac) + self.buffer[idx1] * frac;
+
+        self.read_idx = (self.read_idx + speed) % buf_len;
+
+        let write_f = self.write_idx as f32;
+        let distance = (write_f - self.read_idx + buf_len) % buf_len;
+        if distance < 512.0 || distance > buf_len - 512.0 {
+            self.read_idx = (write_f - 4096.0 + buf_len) % buf_len;
+        }
+
+        output
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.write_idx = 0;
+        self.read_idx = 4000.0;
+    }
+
+    fn name(&self) -> &'static str { "Varispeed" }
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::Varispeed { speed: self.speed })
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+}
+
+// --- 9. Ring Modulator ---
+
+pub struct RingModulator {
+    pub frequency: f32,
     phase: f32,
     sample_rate: f32,
 }
 
-impl TremoloEffect {
-    pub fn new(rate: f32, depth: f32) -> Self {
-        Self::with_sample_rate(rate, depth, 44100.0)
+impl RingModulator {
+    pub fn new(frequency: f32) -> Self {
+        Self::with_sample_rate(frequency, 44100.0)
     }
 
-    pub fn with_sample_rate(rate: f32, depth: f32, sample_rate: f32) -> Self {
+    pub fn with_sample_rate(frequency: f32, sample_rate: f32) -> Self {
         Self {
-            rate: rate.max(0.0),
-            depth: depth.clamp(0.0, 1.0),
+            frequency: frequency.clamp(5.0, 2000.0),
             phase: 0.0,
             sample_rate: sample_rate.max(1.0),
         }
     }
 }
 
-impl AudioEffect for TremoloEffect {
+impl AudioEffect for RingModulator {
     fn process(&mut self, sample: f32) -> f32 {
-        let rate = self.rate.max(0.0);
-        let depth = self.depth.clamp(0.0, 1.0);
+        let freq = self.frequency.clamp(5.0, 2000.0);
+        let mod_wave = (2.0 * PI * self.phase).sin();
 
-        self.phase += (2.0 * std::f32::consts::PI * rate) / self.sample_rate;
-        if self.phase >= 2.0 * std::f32::consts::PI {
-            self.phase -= 2.0 * std::f32::consts::PI;
+        self.phase += freq / self.sample_rate;
+        if self.phase >= 1.0 {
+            self.phase %= 1.0;
         }
 
-        let lfo = 1.0 - depth * (0.5 * (self.phase.sin() + 1.0));
-        sample * lfo
+        sample * mod_wave
     }
 
     fn reset(&mut self) {
         self.phase = 0.0;
     }
 
-    fn name(&self) -> &'static str { "Tremolo" }
-
+    fn name(&self) -> &'static str { "Ring Modulator" }
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::RingMod {
+            frequency: self.frequency,
+        })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
+// --- 10. Bitcrusher ---
 pub struct BitcrusherEffect {
     pub bit_depth: u32,
     pub downsample_factor: usize,
@@ -343,12 +690,31 @@ impl BitcrusherEffect {
             held_sample: 0.0,
         }
     }
+
+    /// Syncs integer DSP fields from the continuous `f32` dial values.
+    pub fn sync_from_floats(&mut self) {
+        self.bit_depth_f = self.bit_depth_f.clamp(2.0, 24.0);
+        self.downsample_f = self.downsample_f.clamp(1.0, 32.0);
+        self.bit_depth = self.bit_depth_f.round().clamp(2.0, 24.0) as u32;
+        self.downsample_factor = self.downsample_f.round().clamp(1.0, 32.0) as usize;
+    }
 }
 
 impl AudioEffect for BitcrusherEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        let bits = self.bit_depth.clamp(2, 24);
-        let downsample = self.downsample_factor.max(1);
+        // Keep integer parameters aligned if mutated via `bit_depth_f` / `downsample_f`
+        let bits = if (self.bit_depth_f - self.bit_depth as f32).abs() >= 0.5 {
+            self.bit_depth_f.round().clamp(2.0, 24.0) as u32
+        } else {
+            self.bit_depth.clamp(2, 24)
+        };
+
+        let downsample = if (self.downsample_f - self.downsample_factor as f32).abs() >= 0.5 {
+            self.downsample_f.round().clamp(1.0, 32.0) as usize
+        } else {
+            self.downsample_factor.max(1)
+        };
+
         let step_size = 2.0 / (2.0_f32.powi(bits as i32));
 
         if self.counter == 0 {
@@ -365,112 +731,68 @@ impl AudioEffect for BitcrusherEffect {
     }
 
     fn name(&self) -> &'static str { "Bit Crusher" }
-
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::Bitcrusher {
+            bit_depth: self.bit_depth,
+            downsample_factor: self.downsample_factor,
+        })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
-pub struct VarispeedEffect {
-    buffer: Vec<f32>,
-    write_idx: usize,
-    read_idx: f32,
-    pub speed: f32,
-}
+// --- 11. Tremolo ---
 
-impl VarispeedEffect {
-    pub fn new(speed: f32) -> Self {
-        let max_samples = 88200;
-        Self {
-            buffer: vec![0.0; max_samples],
-            write_idx: 0,
-            read_idx: 4000.0,
-            speed: speed.clamp(0.5, 2.0),
-        }
-    }
-}
-
-impl AudioEffect for VarispeedEffect {
-    fn process(&mut self, sample: f32) -> f32 {
-        let buf_len = self.buffer.len() as f32;
-        let speed = self.speed.clamp(0.5, 2.0);
-
-        self.buffer[self.write_idx] = sample;
-        self.write_idx = (self.write_idx + 1) % self.buffer.len();
-
-        let idx_i = self.read_idx as usize % self.buffer.len();
-        let idx_f = self.read_idx - self.read_idx.floor();
-
-        let next_idx = (idx_i + 1) % self.buffer.len();
-        let s0 = self.buffer[idx_i];
-        let s1 = self.buffer[next_idx];
-
-        let output = s0 * (1.0 - idx_f) + s1 * idx_f;
-
-        self.read_idx += speed;
-
-        let write_f = self.write_idx as f32;
-        let distance = (write_f - self.read_idx + buf_len) % buf_len;
-
-        if distance < 1000.0 {
-            self.read_idx = (write_f - 2000.0 + buf_len) % buf_len;
-        } else if distance > buf_len - 1000.0 {
-            self.read_idx = (write_f - 4000.0 + buf_len) % buf_len;
-        }
-
-        output
-    }
-
-    fn reset(&mut self) {
-        self.buffer.fill(0.0);
-        self.write_idx = 0;
-        self.read_idx = 4000.0;
-    }
-
-    fn name(&self) -> &'static str { "Varispeed" }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
-}
-
-pub struct RingModulator {
-    pub frequency: f32,
+pub struct TremoloEffect {
+    pub rate: f32,
+    pub depth: f32,
     phase: f32,
     sample_rate: f32,
 }
 
-impl RingModulator {
-    pub fn new(frequency: f32) -> Self {
-        Self::with_sample_rate(frequency, 44100.0)
+impl TremoloEffect {
+    pub fn new(rate: f32, depth: f32) -> Self {
+        Self::with_sample_rate(rate, depth, 44100.0)
     }
 
-    pub fn with_sample_rate(frequency: f32, sample_rate: f32) -> Self {
+    pub fn with_sample_rate(rate: f32, depth: f32, sample_rate: f32) -> Self {
         Self {
-            frequency: frequency.clamp(5.0, 500.0),
+            rate: rate.clamp(0.0, 30.0),
+            depth: depth.clamp(0.0, 1.0),
             phase: 0.0,
             sample_rate: sample_rate.max(1.0),
         }
     }
 }
 
-impl AudioEffect for RingModulator {
+impl AudioEffect for TremoloEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        let freq = self.frequency.clamp(5.0, 2000.0);
-        let mod_wave = (2.0 * std::f32::consts::PI * self.phase).sin();
+        let rate = self.rate.clamp(0.0, 30.0);
+        let depth = self.depth.clamp(0.0, 1.0);
 
-        self.phase += freq / self.sample_rate;
-        if self.phase >= 1.0 {
-            self.phase -= 1.0;
+        self.phase += (2.0 * PI * rate) / self.sample_rate;
+        if self.phase >= 2.0 * PI {
+            self.phase -= 2.0 * PI;
         }
 
-        sample * mod_wave
+        let lfo = 1.0 - depth * (0.5 * (self.phase.sin() + 1.0));
+        sample * lfo
     }
 
     fn reset(&mut self) {
         self.phase = 0.0;
     }
 
-    fn name(&self) -> &'static str { "Ring Modulator" }
-
+    fn name(&self) -> &'static str { "Tremolo" }
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::Tremolo {
+            rate: self.rate,
+            depth: self.depth,
+        })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
+
+// --- 12. Distortion ---
 
 pub struct DistortionEffect {
     pub drive: f32,
@@ -488,13 +810,13 @@ impl AudioEffect for DistortionEffect {
     fn process(&mut self, sample: f32) -> f32 {
         let drive = self.drive.clamp(1.0, 50.0);
         let boosted = sample * (drive * 2.0);
-        let distorted = boosted.tanh();
-        distorted * 0.6
+        boosted.tanh() * 0.6
     }
 
     fn reset(&mut self) {}
-
     fn name(&self) -> &'static str { "Distortion" }
-
+    fn to_config(&self) -> Option<EffectConfig> {
+        Some(EffectConfig::Distortion { drive: self.drive })
+    }
     fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }

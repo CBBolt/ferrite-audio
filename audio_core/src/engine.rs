@@ -1,4 +1,5 @@
 use crate::effects::AudioEffect;
+use crate::config::{EngineConfig, ChannelConfig, MIN_AUX_CHANNELS, MAX_AUX_CHANNELS};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
@@ -155,8 +156,8 @@ pub struct ChannelSlot {
 
 pub struct AudioEngine {
     pub channels: Vec<ChannelSlot>, // Slot 0 = Mic, Slots 1-4 = Aux Channels 1 to 4
-    _master_output_stream: Stream,
-    _monitor_output_stream: Stream,
+    _master_output_stream: Option<Stream>,
+    _monitor_output_stream: Option<Stream>,
     pub master_volume: Arc<AtomicF32>,
     pub monitor_volume: Arc<AtomicF32>,
     pub master_out_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
@@ -164,14 +165,195 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    /// Starts the core audio engine with a fixed pool (Mic + 4 Aux channel slots).
     pub fn start(
         mic_device_name: &str,
         master_output_name: &str,
         monitor_output_name: &str,
         aux_channels: usize,
     ) -> Result<Self, anyhow::Error> {
-        const MAX_AUX_CHANNELS: usize = 6;
+        let mic_opt = if mic_device_name.trim().is_empty() {
+            None
+        } else {
+            Some(mic_device_name)
+        };
+
+        Self::start_internal(
+            mic_opt,
+            master_output_name,
+            monitor_output_name,
+            aux_channels,
+        )
+    }
+
+    pub fn stop(&mut self) {
+        // Dropping `cpal::Stream` stops the stream on most backends.
+        // If `stream` is `Option<cpal::Stream>`, `.take()` drops it immediately:
+        for slot in &mut self.channels {
+            slot.stream = None;
+        }
+        self._master_output_stream = None;
+        self._monitor_output_stream = None;
+    }
+
+    /// Starts the engine and hydrates strip names, volumes, mute/routing flags, effects, and aux devices.
+    pub fn start_from_config(raw_config: &EngineConfig) -> Result<Self, anyhow::Error> {
+        let mut config = raw_config.clone();
+        config.normalize();
+
+        if config.aux_channels > MAX_AUX_CHANNELS {
+            return Err(anyhow::anyhow!(
+                "aux_channels ({}) exceeds maximum of {}",
+                config.aux_channels,
+                MAX_AUX_CHANNELS
+            ));
+        }
+
+        let mic_opt = if config.mic_device.trim().is_empty() {
+            None
+        } else {
+            Some(config.mic_device.as_str())
+        };
+
+        let mut engine = Self::start_internal(
+            mic_opt,
+            &config.master_output,
+            &config.monitor_output,
+            config.aux_channels,
+        )?;
+
+        engine.master_volume.store(config.master_volume, Ordering::Relaxed);
+        engine.monitor_volume.store(config.monitor_volume, Ordering::Relaxed);
+
+        for (i, ch_cfg) in config.channels.iter().enumerate() {
+            if i >= engine.channels.len() {
+                break;
+            }
+
+            let strip = Arc::clone(&engine.channels[i].strip);
+
+            if !ch_cfg.name.trim().is_empty() {
+                *strip.name.lock().unwrap() = Arc::from(ch_cfg.name.as_str());
+            }
+            strip.set_volume(ch_cfg.volume);
+            strip.set_muted(ch_cfg.muted);
+            strip.set_send_to_master(ch_cfg.send_to_master);
+            strip.set_send_to_monitor(ch_cfg.send_to_monitor);
+
+            strip.clear_effects();
+            if !ch_cfg.effects.is_empty() {
+                if let Ok(mut fx_list) = strip.effects.lock() {
+                    for fx_cfg in &ch_cfg.effects {
+                        fx_list.push(fx_cfg.into_effect());
+                    }
+                }
+            }
+
+            // Slot 0 already opened `mic_opt` if set; open devices on aux slots (or override slot 0 if specified).
+            if let Some(ref dev_name) = ch_cfg.device {
+                let trimmed = dev_name.trim();
+                let already_opened_on_slot_0 = i == 0 && mic_opt == Some(trimmed);
+                if !trimmed.is_empty() && !already_opened_on_slot_0 {
+                    if let Err(e) = engine.start_channel(i, trimmed) {
+                        eprintln!("⚠️ Failed to open device '{}' on slot {}: {}", trimmed, i, e);
+                    }
+                }
+            }
+
+            // Set enabled after `start_channel` so disabled slots stay disabled if configured that way.
+            strip.set_enabled(ch_cfg.enabled);
+        }
+
+        Ok(engine)
+    }
+
+    /// Snapshots the current runtime engine state into a named, serializable `EngineConfig`.
+    pub fn to_config(&self, name: impl Into<String>) -> EngineConfig {
+        let total_slots = self.channels.len().max(1);
+        let aux_channels = total_slots
+            .saturating_sub(1)
+            .clamp(MIN_AUX_CHANNELS, MAX_AUX_CHANNELS);
+
+        let mut channels_cfg = Vec::with_capacity(self.channels.len());
+
+        for (i, slot) in self.channels.iter().enumerate() {
+            let strip = &slot.strip;
+
+            let strip_name = strip
+                .name
+                .lock()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|_| {
+                    if i == 0 {
+                        "Microphone".to_string()
+                    } else {
+                        format!("Aux {}", i)
+                    }
+                });
+
+            let enabled = strip.is_enabled();
+            let muted = strip.muted.load(Ordering::Relaxed);
+            let volume = strip.volume.load(Ordering::Relaxed);
+            let send_to_master = strip.send_to_master.load(Ordering::Relaxed);
+            let send_to_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
+
+            let device = if slot.stream.is_some() && !strip_name.trim().is_empty() {
+                Some(strip_name.clone())
+            } else {
+                None
+            };
+
+            let color = None;
+
+            let effects = strip
+                .effects
+                .lock()
+                .map(|fx_list| fx_list.iter().filter_map(|fx| fx.to_config()).collect())
+                .unwrap_or_default();
+
+            channels_cfg.push(ChannelConfig {
+                name: strip_name,
+                device,
+                color,
+                enabled,
+                muted,
+                volume,
+                send_to_master,
+                send_to_monitor,
+                effects,
+            });
+        }
+
+        let mic_device = channels_cfg
+            .first()
+            .and_then(|c| c.device.clone())
+            .unwrap_or_default();
+
+        let mut config_name = name.into();
+        if config_name.trim().is_empty() {
+            config_name = "Default Preset".to_string();
+        }
+
+        let mut cfg = EngineConfig {
+            name: config_name,
+            mic_device,
+            master_output: String::new(),
+            monitor_output: String::new(),
+            aux_channels,
+            master_volume: self.master_volume.load(Ordering::Relaxed),
+            monitor_volume: self.monitor_volume.load(Ordering::Relaxed),
+            channels: channels_cfg,
+        };
+
+        cfg.normalize();
+        cfg
+    }
+
+    fn start_internal(
+        mic_device_name: Option<&str>,
+        master_output_name: &str,
+        monitor_output_name: &str,
+        aux_channels: usize,
+    ) -> Result<Self, anyhow::Error> {
         if aux_channels > MAX_AUX_CHANNELS {
             return Err(anyhow::anyhow!(
                 "aux_channels ({}) exceeds maximum of {}",
@@ -181,7 +363,7 @@ impl AudioEngine {
         }
 
         let host = cpal::default_host();
-        let mut channels = Vec::new();
+        let mut channels = Vec::with_capacity(1 + aux_channels);
 
         let mut master_consumers_for_output = Vec::new();
         let mut monitor_consumers_for_output = Vec::new();
@@ -194,18 +376,19 @@ impl AudioEngine {
         let (mut prod_master_out, cons_master_out) = rb_master_out.split();
         *master_out_consumer.lock().unwrap() = Some(cons_master_out);
 
-        // --- SLOT 0: Main Microphone (Enabled by default) ---
-        let mic_slot = Self::create_channel_slot(&host, Some(mic_device_name), true)?;
+        // --- SLOT 0: Main Microphone ---
+        let mic_slot = Self::create_channel_slot(&host, mic_device_name, mic_device_name.is_some())?;
         master_consumers_for_output.push(Arc::clone(&mic_slot.master_consumer));
         monitor_consumers_for_output.push(Arc::clone(&mic_slot.monitor_consumer));
         channels.push(mic_slot);
 
-        // --- SLOTS 1 to 4: Auxiliary Channels (Initially empty/disabled in the pool) ---
+        // --- SLOTS 1..=aux_channels: Auxiliary Channels ---
         for i in 1..=aux_channels {
             let aux_slot = Self::create_channel_slot(&host, None, false)?;
             master_consumers_for_output.push(Arc::clone(&aux_slot.master_consumer));
             monitor_consumers_for_output.push(Arc::clone(&aux_slot.monitor_consumer));
             channels.push(aux_slot);
+            let _ = i;
         }
 
         // 2. Setup Master Output Device (e.g., CABLE Input)
@@ -217,7 +400,7 @@ impl AudioEngine {
         let master_config: cpal::StreamConfig = master_dev.default_output_config()?.into();
         let master_volume = Arc::new(AtomicF32::new(1.0));
         let master_vol_clone = Arc::clone(&master_volume);
-        
+
         let m_consumers = master_consumers_for_output;
 
         let master_output_stream = master_dev.build_output_stream(
@@ -235,14 +418,12 @@ impl AudioEngine {
                         } else {
                             0.0
                         };
-                        // Audio is already processed by the input channel strip!
                         mixed += raw;
                     }
                     let m_vol = master_vol_clone.load(Ordering::Relaxed);
                     let out_sample = (mixed * m_vol).clamp(-1.0, 1.0);
                     *sample = out_sample;
                     let _ = prod_master_out.push(out_sample);
-
                 }
             },
             |err| eprintln!("Master output error: {}", err),
@@ -264,8 +445,8 @@ impl AudioEngine {
 
         Ok(Self {
             channels,
-            _master_output_stream: master_output_stream,
-            _monitor_output_stream: monitor_output_stream,
+            _master_output_stream: Some(master_output_stream),
+            _monitor_output_stream: Some(monitor_output_stream),
             master_volume,
             monitor_volume,
             master_out_consumer,
@@ -531,7 +712,7 @@ impl AudioEngine {
             &self.monitor_out_consumer,
         )?;
 
-        self._monitor_output_stream = new_stream;
+        self._monitor_output_stream = Some(new_stream);
         println!("🎧 Successfully switched monitor output to '{}'", monitor_output_name);
         Ok(())
     }

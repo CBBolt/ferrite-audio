@@ -4,29 +4,27 @@ mod theme;
 
 use std::time::Duration;
 use std::thread;
+use std::path::{Path, PathBuf};
 use cpal::traits::{DeviceTrait, HostTrait};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 
 use audio_core::{AudioEngine, EffectConfigState, 
-    verify_virtual_drivers, set_voicemeeter_devices_enabled
+    verify_virtual_drivers, set_voicemeeter_devices_enabled,
+    save_config, load_config, config_file_path_for_name, EngineConfig,
 };
 
 /*
 TODO:
 
-Ability to set the number of starting channels? (1 - 6)?
-
-Nice to have:
-
-Add config file for saving slots / logic?
+Stop engine to load other config / start new one
 
 */
 
 use ui::{channel_strip_ui, load_icon, show_yes_no_viewport, 
     YesNoPopupConfig, ToastKind, ToastManager};
 use layout::{render_top_bar, render_bottom_tray, render_settings_modal, 
-    render_start_menu};
+    render_start_menu, render_config_modal, StartMenuAction};
 
 pub struct ChannelStateData {
     pub name: String,
@@ -44,6 +42,11 @@ pub struct AudioApp {
 
     pub show_settings: bool,
     pub show_tray: bool,
+    pub show_config: bool,
+    pub active_config_path: Option<PathBuf>,
+    pub pending_delete: Option<PathBuf>,
+    pub config_modal_prefill: Option<String>,
+
     pub drivers_ok: bool,
     pub checked_virtual_drivers: bool,
     pub uac_choice: Option<bool>,
@@ -81,6 +84,11 @@ impl AudioApp {
 
             show_settings: false,
             show_tray: true,
+            show_config: false,
+            active_config_path: None,
+            pending_delete: None,
+            config_modal_prefill: None,
+
             drivers_ok: false,
             checked_virtual_drivers: false,
             uac_choice: None,
@@ -126,9 +134,102 @@ impl AudioApp {
             .unwrap_or_default();
     }
 
-    pub fn start_engine(&mut self) {
-        let aux_count = self.channel_num.clamp(0, 6);
-        match AudioEngine::start(&self.selected_input, "CABLE Input", &self.selected_monitor, aux_count) {
+    fn default_channel_name(i: usize) -> String {
+        if i == 0 {
+            "Microphone".to_string()
+        } else {
+            format!("Aux {}", i)
+        }
+    }
+
+    fn build_engine_config(&self, name: &str) -> Result<EngineConfig, String> {
+        let Some(ref engine_arc) = self.engine else {
+            return Err("Audio engine is not initialized".to_string());
+        };
+
+        let eng = engine_arc
+            .lock()
+            .map_err(|_| "Failed to lock audio engine".to_string())?;
+
+        let mut cfg = eng.to_config(name);
+        cfg.name = name.to_string();
+        cfg.master_output = "CABLE Input".to_string();
+        cfg.monitor_output = self.selected_monitor.clone();
+
+        for (i, ch_cfg) in cfg.channels.iter_mut().enumerate() {
+            if let Some(ui_ch) = self.channels.get(i) {
+                if !ui_ch.name.trim().is_empty() {
+                    ch_cfg.name = ui_ch.name.clone();
+                }
+                ch_cfg.color = Some([ui_ch.color.r(), ui_ch.color.g(), ui_ch.color.b()]);
+            }
+        }
+
+        Ok(cfg)
+    }
+
+    pub fn start_engine(&mut self, config_path: Option<&Path>) {
+        let loaded_cfg = match config_path {
+            Some(path) => match load_config(path) {
+                Ok(mut cfg) => {
+                    self.channel_num = cfg.aux_channels.clamp(0, 6);
+                    if !cfg.mic_device.is_empty() {
+                        self.selected_input = cfg.mic_device.clone();
+                    }
+                    if !cfg.monitor_output.is_empty() {
+                        self.selected_monitor = cfg.monitor_output.clone();
+                    }
+                    if cfg.master_output.trim().is_empty() {
+                        cfg.master_output = "CABLE Input".to_string();
+                    }
+
+                    // Apply friendly name & color from config to GUI channel state
+                    for (i, ch_cfg) in cfg.channels.iter().enumerate() {
+                        if let Some(ui_ch) = self.channels.get_mut(i) {
+                            let fallback = if i == 0 {
+                                "Microphone".to_string()
+                            } else {
+                                format!("Aux {}", i)
+                            };
+
+                            ui_ch.name = if !ch_cfg.name.trim().is_empty() {
+                                ch_cfg.name.clone()
+                            } else {
+                                fallback
+                            };
+
+                            if let Some([r, g, b]) = ch_cfg.color {
+                                ui_ch.color = egui::Color32::from_rgb(r, g, b);
+                            } else {
+                                ui_ch.color = egui::Color32::from_rgb(63, 63, 70);
+                            }
+                        }
+                    }
+
+                    Some(cfg)
+                }
+                Err(e) => {
+                    self.error_message = Some(e.to_string());
+                    return;
+                }
+            },
+            None => None,
+        };
+
+        let result = match loaded_cfg {
+            Some(ref cfg) => AudioEngine::start_from_config(cfg),
+            None => {
+                let aux_count = self.channel_num.clamp(0, 6);
+                AudioEngine::start(
+                    &self.selected_input,
+                    "CABLE Input",
+                    &self.selected_monitor,
+                    aux_count,
+                )
+            }
+        };
+
+        match result {
             Ok(engine) => {
                 self.engine = Some(Arc::new(Mutex::new(engine)));
                 self.error_message = None;
@@ -137,6 +238,37 @@ impl AudioApp {
                 self.error_message = Some(e.to_string());
             }
         }
+    }
+
+    pub fn stop_engine(&mut self) {
+        if let Some(engine_arc) = self.engine.take() {
+            match Arc::try_unwrap(engine_arc) {
+                Ok(mutex) => {
+                    let mut engine = mutex.into_inner().unwrap_or_else(|e| e.into_inner());
+                    engine.stop();
+                    drop(engine); // Drops _master_output_stream, _monitor_output_stream, and channel streams
+                }
+                Err(shared_arc) => {
+                    // Another Arc clone is still alive; stop streams and zero outputs until dropped
+                    if let Ok(mut eng) = shared_arc.lock() {
+                        eng.stop();
+                        eng.master_volume.store(0.0, std::sync::atomic::Ordering::Relaxed);
+                        eng.monitor_volume.store(0.0, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+
+        for (i, ch) in self.channels.iter_mut().enumerate() {
+            ch.name = Self::default_channel_name(i);
+            ch.color = egui::Color32::from_rgb(63, 63, 70);
+        }
+
+        self.channel_num = 0;
+        self.meter_levels = [(0.0, 0.0); 7];
+        self.master_meter_state = (0.0, 0.0);
+        self.monitor_meter_state = (0.0, 0.0);
+        self.error_message = None;
     }
 
     pub fn apply_device_changes(&mut self) {
@@ -157,7 +289,7 @@ impl AudioApp {
             }
         } else {
             // If engine wasn't running yet, just start it with these settings
-            self.start_engine();
+            self.start_engine(None);
             self.show_settings = false;
         }
     }
@@ -173,14 +305,49 @@ impl eframe::App for AudioApp {
         let input_devices = self.output_devices.clone();
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            render_top_bar(ui, &mut self.show_settings);
+            let mut open_settings = self.show_settings;
+            let is_engine = self.engine.is_some();
+            let has_active_config = self.active_config_path.is_some();
+            let mut should_stop = false;
+            let mut open_config = false;
+            let mut open_prefilled_config = false;
+
+            render_top_bar(
+                ui,
+                is_engine,
+                has_active_config,
+                &mut open_settings,
+                || { should_stop = true; },
+                || { open_config = true; },
+                || { open_prefilled_config = true; },
+            );
+
+            self.show_settings = open_settings;
+
+            if open_config {
+                self.config_modal_prefill = Some(String::new());
+                self.show_config = true;
+            }
+
+            if open_prefilled_config {
+                self.config_modal_prefill = self
+                    .active_config_path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .map(ToOwned::to_owned);
+                self.show_config = true;
+            }
+
+            if should_stop {
+                self.stop_engine();
+            }
 
             ui.separator();
             ui.add_space(10.0);
 
             // --- MAIN MIXER VIEW ---
             if let Some(ref engine_arc) = self.engine {
-                
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if let Ok(mut eng) = engine_arc.lock() {
@@ -338,8 +505,32 @@ impl eframe::App for AudioApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
 
-                if render_start_menu(ui, &mut self.channel_num) {
-                    self.start_engine();
+                if let Some(action) = render_start_menu(ui, &mut self.channel_num, &mut self.pending_delete) {
+                    match action {
+                        StartMenuAction::LoadConfig(path) => {
+                            self.active_config_path = Some(path.clone());
+                            self.start_engine(Some(&path));
+                        }
+                        StartMenuAction::NewConfig => {
+                            self.active_config_path = None;
+                            self.start_engine(None);
+                        }
+                        StartMenuAction::DeletedConfig(path) => {
+                            if self.active_config_path.as_ref() == Some(&path) {
+                                self.active_config_path = None;
+                            }
+                            let deleted_name = path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Config");
+                            self.toasts.push(
+                                ctx,
+                                ToastKind::Success,
+                                format!("{deleted_name} Config Deleted"),
+                                3.0,
+                            );
+                        }
+                    }
                 }
             }
 
@@ -360,6 +551,48 @@ impl eframe::App for AudioApp {
 
                 if apply {
                     self.apply_device_changes();
+                }
+            }
+
+            if self.show_config {
+                let (saved, file_name) = render_config_modal(
+                    ctx,
+                    &mut self.show_config,
+                    &mut self.config_modal_prefill,
+                );
+
+                if saved {
+                    match config_file_path_for_name(&file_name) {
+                        Ok((stem, config_path)) => match self.build_engine_config(&stem) {
+                            Ok(cfg) => match save_config(&config_path, &cfg) {
+                                Ok(()) => {
+                                    self.active_config_path = Some(config_path);
+                                    self.toasts.push(
+                                        ctx,
+                                        ToastKind::Success,
+                                        format!("{stem} Config Saved!"),
+                                        3.0,
+                                    );
+                                    self.show_config = false;
+                                }
+                                Err(e) => {
+                                    eprintln!("Failed to save config: {}", e);
+                                    self.toasts.push(
+                                        ctx,
+                                        ToastKind::Error,
+                                        format!("Failed to save config: {}", e),
+                                        3.0,
+                                    );
+                                }
+                            },
+                            Err(msg) => {
+                                self.toasts.push(ctx, ToastKind::Error, msg, 3.0);
+                            }
+                        },
+                        Err(err) => {
+                            self.toasts.push(ctx, ToastKind::Error, err.to_string(), 3.0);
+                        }
+                    }
                 }
             }
 

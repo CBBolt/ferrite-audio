@@ -1,6 +1,7 @@
 use audio_core::{ChannelStrip, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
     DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
-    BitcrusherEffect, TremoloEffect, EffectConfigState, EffectTypeSelection, AudioEffect,
+    BitcrusherEffect, TremoloEffect, EffectConfigState, EffectTypeSelection, 
+    ChorusEffect, NoiseGateEffect, AudioEffect,
 };
 
 use crate::ui::{icon_button, render_popout, rotary_dial, PopoutConfig};
@@ -17,6 +18,8 @@ fn get_effect_icon_path(effect_name: &str) -> &'static str {
         "bitcrusher" | "bit crusher" => "../../assets/effects/bitcrusher.svg",
         "tremolo" => "../../assets/effects/tremolo.svg",
         "distortion" => "../../assets/effects/distortion.svg",
+        "chorus" => "../../assets/effects/chorus.svg",
+        "noisegate" | "noise gate" => "../../assets/effects/noisegate.svg",
         _ => "../../assets/effects/default_effect.svg", // Fallback icon if needed
     }
 }
@@ -92,6 +95,8 @@ pub fn effect_rack_ui(
                                             "../../assets/effects/bitcrusher.svg" => egui::Image::new(egui::include_image!("../../assets/effects/bitcrusher.svg")),
                                             "../../assets/effects/tremolo.svg" => egui::Image::new(egui::include_image!("../../assets/effects/tremolo.svg")),
                                             "../../assets/effects/distortion.svg" => egui::Image::new(egui::include_image!("../../assets/effects/distortion.svg")),
+                                            "../../assets/effects/noisegate.svg" => egui::Image::new(egui::include_image!("../../assets/effects/noisegate.svg")),
+                                            "../../assets/effects/chorus.svg" => egui::Image::new(egui::include_image!("../../assets/effects/chorus.svg")),
                                             _ => egui::Image::new(egui::include_image!("../../assets/effects/default_effect.svg")),
                                         };
 
@@ -120,6 +125,9 @@ pub fn effect_rack_ui(
                                                     dial_with_label(ui, "Gain", &mut gain_fx.gain, 0.0..=4.0, accent);
                                                 } else if let Some(limiter_fx) = any_fx.downcast_mut::<LimiterEffect>() {
                                                     dial_with_label(ui, "Threshold", &mut limiter_fx.threshold, 0.1..=1.0, accent);
+                                                } else if let Some(gate_fx) = any_fx.downcast_mut::<NoiseGateEffect>() {
+                                                    dial_with_label(ui, "Threshold", &mut gate_fx.threshold, 0.0..=0.5, accent);
+                                                    dial_with_label(ui, "Release (ms)", &mut gate_fx.release_ms, 5.0..=1000.0, accent);
                                                 } else if let Some(lpf_fx) = any_fx.downcast_mut::<LowPassFilter>() {
                                                     dial_with_label(ui, "Cutoff", &mut lpf_fx.cutoff, 0.01..=1.0, accent);
                                                 } else if let Some(hpf_fx) = any_fx.downcast_mut::<HighPassFilter>() {
@@ -128,16 +136,18 @@ pub fn effect_rack_ui(
                                                     dial_with_label(ui, "Time (ms)", &mut delay_fx.delay_ms, 10.0..=2000.0, accent);
                                                     dial_with_label(ui, "Feedback", &mut delay_fx.feedback, 0.0..=0.95, accent);
                                                     dial_with_label(ui, "Mix", &mut delay_fx.mix, 0.0..=1.0, accent);
+                                                } else if let Some(chorus_fx) = any_fx.downcast_mut::<ChorusEffect>() {
+                                                    dial_with_label(ui, "Rate (Hz)", &mut chorus_fx.rate, 0.05..=10.0, accent);
+                                                    dial_with_label(ui, "Depth (ms)", &mut chorus_fx.depth_ms, 0.5..=25.0, accent);
+                                                    dial_with_label(ui, "Mix", &mut chorus_fx.mix, 0.0..=1.0, accent);
                                                 } else if let Some(vari_fx) = any_fx.downcast_mut::<VarispeedEffect>() {
                                                     dial_with_label(ui, "Speed", &mut vari_fx.speed, 0.5..=2.0, accent);
                                                 } else if let Some(ring_fx) = any_fx.downcast_mut::<RingModulator>() {
                                                     dial_with_label(ui, "Freq (Hz)", &mut ring_fx.frequency, 5.0..=500.0, accent);
                                                 } else if let Some(crush_fx) = any_fx.downcast_mut::<BitcrusherEffect>() {
                                                     dial_with_label(ui, "Bits", &mut crush_fx.bit_depth_f, 2.0..=24.0, accent);
-                                                    crush_fx.bit_depth = crush_fx.bit_depth_f.round().clamp(2.0, 24.0) as u32;
-
                                                     dial_with_label(ui, "Downsample", &mut crush_fx.downsample_f, 1.0..=32.0, accent);
-                                                    crush_fx.downsample_factor = crush_fx.downsample_f.round().clamp(1.0, 32.0) as usize;
+                                                    crush_fx.sync_from_floats();
                                                 } else if let Some(trem_fx) = any_fx.downcast_mut::<TremoloEffect>() {
                                                     dial_with_label(ui, "Rate (Hz)", &mut trem_fx.rate, 0.1..=20.0, accent);
                                                     dial_with_label(ui, "Depth", &mut trem_fx.depth, 0.0..=1.0, accent);
@@ -194,6 +204,8 @@ pub fn effect_rack_ui(
                                 EffectTypeSelection::Bitcrusher,
                                 EffectTypeSelection::Tremolo,
                                 EffectTypeSelection::Distortion,
+                                EffectTypeSelection::Chorus,
+                                EffectTypeSelection::NoiseGate
                             ];
 
                             egui::ScrollArea::vertical()
@@ -251,7 +263,9 @@ pub fn effect_rack_ui(
                                                 EffectTypeSelection::Bitcrusher => Box::new(BitcrusherEffect::new(config.bits_val, config.downsample_val)),
                                                 EffectTypeSelection::Tremolo => Box::new(TremoloEffect::new(config.tremolo_rate, config.tremolo_depth)),
                                                 EffectTypeSelection::Distortion => Box::new(DistortionEffect::new(config.distortion_drive)),
-                                            };
+                                                EffectTypeSelection::Chorus => Box::new(ChorusEffect::new(config.chorus_rate, config.chorus_depth_ms, config.chorus_mix)),
+                                                EffectTypeSelection::NoiseGate => Box::new(NoiseGateEffect::new(config.gate_threshold, config.gate_release_ms)),
+                                                                                            };
                                             pending_action = Some(RackAction::Add(new_effect));
                                             scroll_ui.ctx().memory_mut(|mem| mem.close_popup());
                                         }
