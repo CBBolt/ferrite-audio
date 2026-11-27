@@ -2,26 +2,73 @@ use std::sync::{Arc, Mutex};
 
 use crate::theme::{app_theme};
 
+fn snap_to_step(raw: f32, start: f32, end: f32, step: f32) -> f32 {
+    if step <= 0.0 || !step.is_finite() {
+        return raw.clamp(start, end);
+    }
+    let steps = ((raw - start) / step).round();
+    (start + steps * step).clamp(start, end)
+}
+
+fn format_dial_value(val: f32) -> String {
+    let abs = val.abs();
+    if abs >= 1000.0 {
+        let k = val / 1000.0;
+        let rounded = (k * 10.0).round() / 10.0;
+        if (rounded - rounded.round()).abs() < 0.05 {
+            format!("{:.0}K", rounded.round())
+        } else {
+            format!("{:.1}K", rounded)
+        }
+    } else {
+        format!("{:.1}", val)
+    }
+}
+
 pub fn rotary_dial(
-    ui: &mut egui::Ui, 
-    value: &mut f32, 
+    ui: &mut egui::Ui,
+    value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
+    step: Option<f32>,
     color: Option<egui::Color32>,
 ) -> egui::Response {
-    let desired_size = egui::Vec2::splat(55.0); // Slightly increased size to fit text comfortably
+    let desired_size = egui::Vec2::splat(55.0);
     let (rect, response) = ui.allocate_exact_size(desired_size, egui::Sense::drag());
-    
-    let theme = app_theme(ui.ctx());
 
-    // Change cursor icon to left/right resize on hover
+    let theme = app_theme(ui.ctx());
     let mut response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+
+    let accum_id = response.id.with("drag_accum");
+
+    // Reset fractional accumulator when a drag starts
+    if response.drag_started() {
+        ui.data_mut(|d| d.insert_temp(accum_id, *value));
+    }
 
     // Handle dragging interaction
     if response.dragged() {
         let delta = response.drag_delta().x;
         let span = *range.end() - *range.start();
-        *value = (*value + delta * (span / 200.0)).clamp(*range.start(), *range.end());
-        response.mark_changed();
+        let raw_delta = delta * (span / 200.0);
+
+        let prev_value = *value;
+        let mut accum = ui.data_mut(|d| *d.get_temp_mut_or(accum_id, *value));
+        accum = (accum + raw_delta).clamp(*range.start(), *range.end());
+        ui.data_mut(|d| d.insert_temp(accum_id, accum));
+
+        let next_value = match step {
+            Some(s) if s > 0.0 => snap_to_step(accum, *range.start(), *range.end(), s),
+            _ => accum,
+        };
+
+        if (next_value - prev_value).abs() > f32::EPSILON {
+            *value = next_value;
+            response.mark_changed();
+        }
+    }
+
+    if response.drag_stopped() {
+        ui.data_mut(|d| d.remove::<f32>(accum_id));
     }
 
     if ui.is_rect_visible(rect) {
@@ -31,20 +78,23 @@ pub fn rotary_dial(
 
         // 1. Draw outer dial circle & track
         painter.circle_filled(center, radius, theme.card_fill);
-        painter.circle_stroke(center, radius, egui::Stroke::new(2.0_f32, egui::Color32::from_gray(100)));
+        painter.circle_stroke(
+            center,
+            radius,
+            egui::Stroke::new(2.0_f32, egui::Color32::from_gray(100)),
+        );
 
         // 2. Calculate indicator line angle (from 135° to 405°)
         let span = *range.end() - *range.start();
-        let normalized = if span == 0.0 { 0.0 } else { (*value - *range.start()) / span };
+        let normalized = if span == 0.0 {
+            0.0
+        } else {
+            (*value - *range.start()) / span
+        };
         let angle = std::f32::consts::PI * 0.75 + normalized * std::f32::consts::PI * 1.5;
 
-        // Draw indicator line pointing to current position
         let tip = center + egui::Vec2::new(angle.cos(), angle.sin()) * radius;
-     
-        let line_color = match color {
-            Some(c) => c,
-            None => egui::Color32::LIGHT_BLUE,
-        };
+        let line_color = color.unwrap_or(egui::Color32::LIGHT_BLUE);
 
         painter.line_segment([center, tip], egui::Stroke::new(2.5_f32, line_color));
 
@@ -60,8 +110,17 @@ pub fn rotary_dial(
         );
 
         // 4. Draw Min and Max values at the bottom corners
-        let min_text = format!("{:.1}", *range.start());
-        let max_text = format!("{:.1}", *range.end());
+        let min_text = if range.end().abs() > 1000.0 {
+            format_dial_value(*range.start())
+        } else {
+            format!("{:.1}", *range.start())
+        };
+
+        let max_text = if range.end().abs() > 1000.0 {
+            format_dial_value(*range.end())
+        } else {
+            format!("{:.1}", *range.end())
+        };
 
         painter.text(
             rect.left_bottom() + egui::Vec2::new(2.0, -2.0),
@@ -203,4 +262,137 @@ pub fn audio_meter(
         // Outer border frame uses the passed-in border_color
         painter.rect_stroke(rect, 3.0, egui::Stroke::new(2.0_f32, border_color));
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct SliderStyle {
+    pub accent: egui::Color32,
+    pub track_bg: egui::Color32,
+    pub thumb_fill: egui::Color32,
+    pub frame_fill: egui::Color32,
+    pub frame_stroke: egui::Stroke,
+    pub frame_rounding: f32,
+    pub frame_margin: egui::Margin,
+    pub track_height: f32,
+    pub thumb_radius: f32,
+    pub show_value: bool,
+}
+
+impl Default for SliderStyle {
+    fn default() -> Self {
+        Self {
+            accent: egui::Color32::from_rgb(70, 130, 220),
+            track_bg: egui::Color32::from_rgb(55, 58, 65),
+            thumb_fill: egui::Color32::WHITE,
+            frame_fill: egui::Color32::from_rgb(35, 37, 42),
+            frame_stroke: egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(65, 68, 76)),
+            frame_rounding: 6.0,
+            frame_margin: egui::Margin::symmetric(8.0, 6.0),
+            track_height: 6.0,
+            thumb_radius: 7.0,
+            show_value: true,
+        }
+    }
+}
+
+pub fn framed_slider(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut usize,
+    range: std::ops::RangeInclusive<usize>,
+    style: SliderStyle,
+) -> egui::Response {
+    let min_val = *range.start();
+    let max_val = (*range.end()).max(min_val);
+    let span = (max_val - min_val).max(1) as f32;
+
+    let mut slider_response: Option<egui::Response> = None;
+
+    let frame_resp = egui::Frame::default()
+        .fill(style.frame_fill)
+        .stroke(style.frame_stroke)
+        .rounding(style.frame_rounding)
+        .inner_margin(style.frame_margin)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            // Top row: label on left, numeric value on right
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(label).small());
+                if style.show_value {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(value.to_string())
+                                .small()
+                                .monospace()
+                                .weak(),
+                        );
+                    });
+                }
+            });
+
+            ui.add_space(4.0);
+
+            // Track + thumb area
+            let desired_height = (style.thumb_radius * 2.0 + 4.0).max(style.track_height + 4.0);
+            let width = ui.available_width().max(40.0);
+            let (rect, mut resp) =
+                ui.allocate_exact_size(egui::vec2(width, desired_height), egui::Sense::click_and_drag());
+
+            let usable_left = rect.left() + style.thumb_radius;
+            let usable_right = rect.right() - style.thumb_radius;
+            let usable_width = (usable_right - usable_left).max(1.0);
+
+            if resp.dragged() || resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let t = ((pos.x - usable_left) / usable_width).clamp(0.0, 1.0);
+                    let raw = min_val as f32 + t * span;
+                    let next = (raw.round() as usize).clamp(min_val, max_val);
+                    if *value != next {
+                        *value = next;
+                        resp.mark_changed();
+                    }
+                }
+            }
+
+            if ui.is_rect_visible(rect) {
+                let clamped = (*value).clamp(min_val, max_val);
+                let t = (clamped - min_val) as f32 / span;
+                let thumb_x = usable_left + t * usable_width;
+                let center_y = rect.center().y;
+
+                let track_rect = egui::Rect::from_min_max(
+                    egui::pos2(usable_left, center_y - style.track_height * 0.5),
+                    egui::pos2(usable_right, center_y + style.track_height * 0.5),
+                );
+                let fill_rect = egui::Rect::from_min_max(
+                    track_rect.min,
+                    egui::pos2(thumb_x, track_rect.max.y),
+                );
+
+                let painter = ui.painter();
+                painter.rect_filled(track_rect, style.track_height * 0.5, style.track_bg);
+                painter.rect_filled(fill_rect, style.track_height * 0.5, style.accent);
+
+                let radius = if resp.dragged() || resp.hovered() {
+                    style.thumb_radius + 1.0
+                } else {
+                    style.thumb_radius
+                };
+                painter.circle_filled(egui::pos2(thumb_x, center_y), radius, style.thumb_fill);
+                painter.circle_stroke(
+                    egui::pos2(thumb_x, center_y),
+                    radius,
+                    egui::Stroke::new(1.5_f32, style.accent),
+                );
+            }
+
+            slider_response = Some(resp);
+        });
+
+    let mut combined = slider_response.unwrap_or(frame_resp.response);
+    if combined.changed() {
+        combined.mark_changed();
+    }
+    combined
 }

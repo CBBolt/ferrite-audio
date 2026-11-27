@@ -809,8 +809,7 @@ impl DistortionEffect {
 impl AudioEffect for DistortionEffect {
     fn process(&mut self, sample: f32) -> f32 {
         let drive = self.drive.clamp(1.0, 50.0);
-        let boosted = sample * (drive * 2.0);
-        boosted.tanh() * 0.6
+        (sample * drive).tanh() * 0.6
     }
 
     fn reset(&mut self) {}

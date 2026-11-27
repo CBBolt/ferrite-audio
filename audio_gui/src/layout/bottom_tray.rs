@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use crate::theme::{app_theme};
 use audio_core::{AudioEngine, AtomicF32};
 use crate::ui::{rotary_dial, audio_meter, icon_toggle_button};
+use crate::UiSettings;
 
 pub fn render_bottom_tray(
     ui: &mut egui::Ui,
@@ -10,7 +11,11 @@ pub fn render_bottom_tray(
     engine: Option<&std::sync::Arc<std::sync::Mutex<AudioEngine>>>, // adjust type path to your engine struct
     master_meter_state: &mut (f32, f32), // adjust type path to your meter state struct
     monitor_meter_state: &mut (f32, f32),
+    ui_settings: &UiSettings,
 ) {
+    let [r, g, b] = ui_settings.accent_color;
+    let accent = egui::Color32::from_rgb(r, g, b);
+
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         ui.add_space(60.0);
         let theme = app_theme(ui.ctx());
@@ -38,8 +43,8 @@ pub fn render_bottom_tray(
                     egui::vec2(24.0, 24.0),
                     6.0,
                     2.0,
-                    None,
-                    None,
+                    Some(accent),
+                    Some(accent),
                     None,
                 );
 
@@ -58,6 +63,7 @@ pub fn render_bottom_tray(
                                     &eng.master_volume,
                                     &eng.master_out_consumer,
                                     master_meter_state,
+                                    accent,
                                 );
 
                                 ui.add_space(50.0);
@@ -68,6 +74,7 @@ pub fn render_bottom_tray(
                                     &eng.monitor_volume,
                                     &eng.monitor_out_consumer,
                                     monitor_meter_state,
+                                    accent,
                                 );
                             });
                         }
@@ -84,6 +91,7 @@ fn render_bus_control(
     volume_atomic: &Arc<AtomicF32>, // or your concrete atomic float type
     meter_consumer: &Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     meter_state: &mut (f32, f32),
+    accent: egui::Color32,
 ) {
     ui.vertical(|ui| {
         ui.label(
@@ -98,7 +106,7 @@ fn render_bus_control(
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let mut vol = volume_atomic.load(std::sync::atomic::Ordering::Relaxed);
 
-                if rotary_dial(ui, &mut vol, 0.0..=2.0, None).changed() {
+                if rotary_dial(ui, &mut vol, 0.0..=2.0, None, Some(accent)).changed() {
                     volume_atomic.store(vol, Ordering::Relaxed);
                 }
 
@@ -110,7 +118,7 @@ fn render_bus_control(
                     meter_state,
                     egui::vec2(120.0, 16.0),
                     false,
-                    egui::Color32::LIGHT_BLUE,
+                    accent,
                 );
             });
         });

@@ -236,6 +236,8 @@ pub fn app_config_path(filename: &str) -> PathBuf {
 }
 
 /// Scans `dir` for `.json` config files (ignoring `.tmp` files) and returns sorted summaries.
+const UI_SETTINGS_FILE_NAME: &str = "settings.json";
+
 pub fn list_configs_in_dir(dir: impl AsRef<Path>) -> Result<Vec<ConfigSummary>, anyhow::Error> {
     let dir = dir.as_ref();
     if !dir.exists() {
@@ -247,6 +249,14 @@ pub fn list_configs_in_dir(dir: impl AsRef<Path>) -> Result<Vec<ConfigSummary>, 
         let entry = entry?;
         let path = entry.path();
         if !path.is_file() {
+            continue;
+        }
+
+        let is_settings_file = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(UI_SETTINGS_FILE_NAME));
+        if is_settings_file {
             continue;
         }
 
@@ -360,6 +370,10 @@ pub fn sanitize_config_name(raw: &str) -> Result<String, ConfigNameError> {
     }
 
     if is_windows_reserved_name(&stem) {
+        return Err(ConfigNameError::ReservedName);
+    }
+
+    if stem.eq_ignore_ascii_case("settings") {
         return Err(ConfigNameError::ReservedName);
     }
 

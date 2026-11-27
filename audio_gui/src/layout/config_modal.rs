@@ -1,5 +1,7 @@
 use audio_core::{sanitize_config_name};
 
+use crate::ui::{icon_button};
+
 pub fn render_config_modal(
     ctx: &egui::Context,
     show_config: &mut bool,
@@ -72,11 +74,22 @@ pub fn render_config_modal(
             ui.add_space(15.0);
 
             ui.horizontal(|ui| {
-                if ui.button("Save Config").clicked() {
+                let check_icon =
+                    egui::Image::new(egui::include_image!("../../assets/check.svg"));
+                let check_resp =
+                    icon_button(ui, check_icon, egui::vec2(20.0, 20.0), 4.0, 2.0, 
+                    Some(egui::Color32::from_rgb(53, 230, 62))
+                );
+                
+                if check_resp.on_hover_text("Save Config").clicked() {
                     save_clicked = true;
                 }
 
-                if ui.button("Close").clicked() {
+                let cross_icon =
+                    egui::Image::new(egui::include_image!("../../assets/cross.svg"));
+                let cross_resp =
+                    icon_button(ui, cross_icon, egui::vec2(20.0, 20.0), 4.0, 2.0, None);
+                if cross_resp.clicked() {
                     *show_config = false;
                 }
             });

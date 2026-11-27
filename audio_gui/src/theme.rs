@@ -1,4 +1,6 @@
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ThemeMode {
     Dark,
     Light,
@@ -20,7 +22,7 @@ impl AppTheme {
     pub fn dark() -> Self {
         Self {
             mode: ThemeMode::Dark,
-            card_fill: egui::Color32::from_rgb(33, 33, 33),          // Zinc 900
+            card_fill: egui::Color32::from_rgb(18, 18, 18),          // Zinc 900
             row_hover_fill: egui::Color32::from_rgb(63, 63, 70),    // Zinc 700
             row_selected_fill: egui::Color32::from_rgb(39, 39, 42), // Zinc 800
             text_primary: egui::Color32::from_rgb(244, 244, 245),   // Zinc 100

@@ -1,3 +1,5 @@
+use crate::ui::{icon_button, horizontal_line};
+
 pub fn render_settings_modal(
     ctx: &egui::Context,
     show_settings: &mut bool,
@@ -5,6 +7,8 @@ pub fn render_settings_modal(
     selected_input: &mut String,
     output_devices: &[String],
     selected_monitor: &mut String,
+    light_mode: &mut bool,
+    accent_color: &mut [u8; 3],
 ) -> bool {
     let mut apply_clicked = false;
 
@@ -13,6 +17,10 @@ pub fn render_settings_modal(
     }
 
     let screen_rect = ctx.screen_rect();
+
+    
+    let [r, g, b] = accent_color;
+    let accent = egui::Color32::from_rgb(*r, *g, *b);
 
     // Dim background overlay
     let backdrop_response = egui::Area::new(egui::Id::new("modal_backdrop"))
@@ -43,7 +51,7 @@ pub fn render_settings_modal(
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(screen_rect.center())
         .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(400.0, 250.0));
+            ui.set_min_size(egui::vec2(400.0, 300.0));
 
             ui.label("Main Microphone (Input):");
             egui::ComboBox::from_id_salt("modal_input_combo")
@@ -74,14 +82,36 @@ pub fn render_settings_modal(
                 });
 
             ui.add_space(15.0);
+            horizontal_line(ui, accent, 1.0, None, 4.0);
+            ui.add_space(10.0);
+
+            ui.label("Appearance:");
+            ui.horizontal(|ui| {
+                ui.checkbox(light_mode, "Light Mode");
+                ui.add_space(16.0);
+                ui.label("Accent Color:");
+                ui.color_edit_button_srgb(accent_color);
+            });
+
+            ui.add_space(15.0);
 
             ui.horizontal(|ui| {
                 // Hot-swap / Apply button
-                if ui.button("Apply Changes").clicked() {
+                let check_icon =
+                    egui::Image::new(egui::include_image!("../../assets/check.svg"));
+                let check_resp =
+                    icon_button(ui, check_icon, egui::vec2(20.0, 20.0), 4.0, 2.0,
+                    Some(egui::Color32::from_rgb(53, 230, 62)));
+
+                if check_resp.on_hover_text("Apply Changes").clicked() {
                     apply_clicked = true;
                 }
 
-                if ui.button("Close").clicked() {
+                let cross_icon =
+                    egui::Image::new(egui::include_image!("../../assets/cross.svg"));
+                let cross_resp =
+                    icon_button(ui, cross_icon, egui::vec2(20.0, 20.0), 4.0, 2.0, None);
+                if cross_resp.clicked() {
                     *show_settings = false;
                 }
             });

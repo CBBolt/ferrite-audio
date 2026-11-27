@@ -7,6 +7,7 @@ pub fn render_top_bar(
     is_engine: bool,
     has_active_config: bool,
     show_settings: &mut bool,
+    mut refresh_devices: impl FnMut(),
     mut stop_engine: impl FnMut(),
     mut save_config: impl FnMut(),
     mut update_config: impl FnMut(),
@@ -27,6 +28,7 @@ pub fn render_top_bar(
 
                 if gear_resp.clicked() {
                     *show_settings = true;
+                    refresh_devices(); 
                 }
 
                 let speaker_icon =

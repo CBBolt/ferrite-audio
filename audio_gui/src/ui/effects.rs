@@ -29,11 +29,12 @@ fn dial_with_label(
     label: &str,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
+    step: Option<f32>,
     accent: Option<egui::Color32>,
 ) {
     ui.vertical(|ui| {
         ui.label(label);
-        let _ = rotary_dial(ui, value, range, accent);
+        let _ = rotary_dial(ui, value, range, step, accent);
     });
 }
 
@@ -122,37 +123,37 @@ pub fn effect_rack_ui(
                                                 let any_fx = effect.as_any_mut();
 
                                                 if let Some(gain_fx) = any_fx.downcast_mut::<GainEffect>() {
-                                                    dial_with_label(ui, "Gain", &mut gain_fx.gain, 0.0..=4.0, accent);
+                                                    dial_with_label(ui, "Gain", &mut gain_fx.gain, 0.0..=4.0, None, accent);
                                                 } else if let Some(limiter_fx) = any_fx.downcast_mut::<LimiterEffect>() {
-                                                    dial_with_label(ui, "Threshold", &mut limiter_fx.threshold, 0.1..=1.0, accent);
+                                                    dial_with_label(ui, "Threshold", &mut limiter_fx.threshold, 0.1..=1.0, None, accent);
                                                 } else if let Some(gate_fx) = any_fx.downcast_mut::<NoiseGateEffect>() {
-                                                    dial_with_label(ui, "Threshold", &mut gate_fx.threshold, 0.0..=0.5, accent);
-                                                    dial_with_label(ui, "Release (ms)", &mut gate_fx.release_ms, 5.0..=1000.0, accent);
+                                                    dial_with_label(ui, "Threshold", &mut gate_fx.threshold, 0.0..=0.5, None, accent);
+                                                    dial_with_label(ui, "Release (ms)", &mut gate_fx.release_ms, 5.0..=1000.0, Some(5.0), accent);
                                                 } else if let Some(lpf_fx) = any_fx.downcast_mut::<LowPassFilter>() {
-                                                    dial_with_label(ui, "Cutoff", &mut lpf_fx.cutoff, 0.01..=1.0, accent);
+                                                    dial_with_label(ui, "Cutoff", &mut lpf_fx.cutoff, 0.01..=1.0, None, accent);
                                                 } else if let Some(hpf_fx) = any_fx.downcast_mut::<HighPassFilter>() {
-                                                    dial_with_label(ui, "Cutoff", &mut hpf_fx.cutoff, 0.0..=0.99, accent);
+                                                    dial_with_label(ui, "Cutoff", &mut hpf_fx.cutoff, 0.0..=0.99, None, accent);
                                                 } else if let Some(delay_fx) = any_fx.downcast_mut::<DelayEffect>() {
-                                                    dial_with_label(ui, "Time (ms)", &mut delay_fx.delay_ms, 10.0..=2000.0, accent);
-                                                    dial_with_label(ui, "Feedback", &mut delay_fx.feedback, 0.0..=0.95, accent);
-                                                    dial_with_label(ui, "Mix", &mut delay_fx.mix, 0.0..=1.0, accent);
+                                                    dial_with_label(ui, "Time (ms)", &mut delay_fx.delay_ms, 10.0..=2000.0, Some(10.0), accent);
+                                                    dial_with_label(ui, "Feedback", &mut delay_fx.feedback, 0.0..=0.95, None, accent);
+                                                    dial_with_label(ui, "Mix", &mut delay_fx.mix, 0.0..=1.0, None, accent);
                                                 } else if let Some(chorus_fx) = any_fx.downcast_mut::<ChorusEffect>() {
-                                                    dial_with_label(ui, "Rate (Hz)", &mut chorus_fx.rate, 0.05..=10.0, accent);
-                                                    dial_with_label(ui, "Depth (ms)", &mut chorus_fx.depth_ms, 0.5..=25.0, accent);
-                                                    dial_with_label(ui, "Mix", &mut chorus_fx.mix, 0.0..=1.0, accent);
+                                                    dial_with_label(ui, "Rate (Hz)", &mut chorus_fx.rate, 0.05..=10.0, None, accent);
+                                                    dial_with_label(ui, "Depth (ms)", &mut chorus_fx.depth_ms, 0.5..=25.0, None, accent);
+                                                    dial_with_label(ui, "Mix", &mut chorus_fx.mix, 0.0..=1.0, None, accent);
                                                 } else if let Some(vari_fx) = any_fx.downcast_mut::<VarispeedEffect>() {
-                                                    dial_with_label(ui, "Speed", &mut vari_fx.speed, 0.5..=2.0, accent);
+                                                    dial_with_label(ui, "Speed", &mut vari_fx.speed, 0.5..=2.0, None, accent);
                                                 } else if let Some(ring_fx) = any_fx.downcast_mut::<RingModulator>() {
-                                                    dial_with_label(ui, "Freq (Hz)", &mut ring_fx.frequency, 5.0..=500.0, accent);
+                                                    dial_with_label(ui, "Freq (Hz)", &mut ring_fx.frequency, 5.0..=500.0, Some(5.0), accent);
                                                 } else if let Some(crush_fx) = any_fx.downcast_mut::<BitcrusherEffect>() {
-                                                    dial_with_label(ui, "Bits", &mut crush_fx.bit_depth_f, 2.0..=24.0, accent);
-                                                    dial_with_label(ui, "Downsample", &mut crush_fx.downsample_f, 1.0..=32.0, accent);
+                                                    dial_with_label(ui, "Bits", &mut crush_fx.bit_depth_f, 2.0..=24.0, None, accent);
+                                                    dial_with_label(ui, "Downsample", &mut crush_fx.downsample_f, 1.0..=32.0, None, accent);
                                                     crush_fx.sync_from_floats();
                                                 } else if let Some(trem_fx) = any_fx.downcast_mut::<TremoloEffect>() {
-                                                    dial_with_label(ui, "Rate (Hz)", &mut trem_fx.rate, 0.1..=20.0, accent);
-                                                    dial_with_label(ui, "Depth", &mut trem_fx.depth, 0.0..=1.0, accent);
+                                                    dial_with_label(ui, "Rate (Hz)", &mut trem_fx.rate, 0.1..=20.0, None, accent);
+                                                    dial_with_label(ui, "Depth", &mut trem_fx.depth, 0.0..=1.0, None, accent);
                                                 } else if let Some(dist_fx) = any_fx.downcast_mut::<DistortionEffect>() {
-                                                    dial_with_label(ui, "Drive", &mut dist_fx.drive, 1.0..=50.0, accent);
+                                                    dial_with_label(ui, "Drive", &mut dist_fx.drive, 1.0..=50.0, None, accent);
                                                 }
 
                                                 ui.add_space(4.0);

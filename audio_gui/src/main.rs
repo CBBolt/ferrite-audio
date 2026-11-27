@@ -1,6 +1,7 @@
 mod ui;
 mod layout;
 mod theme;
+mod config;
 
 use std::time::Duration;
 use std::thread;
@@ -14,17 +15,15 @@ use audio_core::{AudioEngine, EffectConfigState,
     save_config, load_config, config_file_path_for_name, EngineConfig,
 };
 
-/*
-TODO:
-
-Stop engine to load other config / start new one
-
-*/
-
 use ui::{channel_strip_ui, load_icon, show_yes_no_viewport, 
-    YesNoPopupConfig, ToastKind, ToastManager};
+    YesNoPopupConfig, ToastKind, ToastManager, horizontal_line};
 use layout::{render_top_bar, render_bottom_tray, render_settings_modal, 
     render_start_menu, render_config_modal, StartMenuAction};
+use config::{
+    load_ui_settings_or_default, save_ui_settings, ui_settings_path, UiSettings,
+};
+use crate::theme::{set_app_theme, ThemeMode};
+
 
 pub struct ChannelStateData {
     pub name: String,
@@ -46,6 +45,11 @@ pub struct AudioApp {
     pub active_config_path: Option<PathBuf>,
     pub pending_delete: Option<PathBuf>,
     pub config_modal_prefill: Option<String>,
+
+    pub ui_settings: UiSettings,
+    pub applied_initial_theme: bool,
+    pub draft_light_mode: Option<bool>,
+    pub draft_accent_color: Option<[u8; 3]>,
 
     pub drivers_ok: bool,
     pub checked_virtual_drivers: bool,
@@ -69,9 +73,10 @@ impl AudioApp {
             let default_name = if i == 0 { "Microphone".to_string() } else { format!("Aux {}", i) };
             ChannelStateData {
                 name: default_name,
-                color: egui::Color32::from_rgb(63, 63, 70),
+                color: egui::Color32::from_rgb(176, 176, 176),
             }
         }).collect();
+        let ui_settings = load_ui_settings_or_default(ui_settings_path()).unwrap_or_default();
 
         let mut app = Self {
             engine: None,
@@ -88,6 +93,11 @@ impl AudioApp {
             active_config_path: None,
             pending_delete: None,
             config_modal_prefill: None,
+
+            ui_settings,
+            applied_initial_theme: false,
+            draft_light_mode: None,
+            draft_accent_color: None,
 
             drivers_ok: false,
             checked_virtual_drivers: false,
@@ -122,6 +132,10 @@ impl AudioApp {
         }
 
         app
+    }
+
+    pub fn apply_theme_settings(ctx: &egui::Context, settings: &UiSettings) {
+        set_app_theme(ctx, settings.theme);
     }
 
     pub fn refresh_devices(&mut self) {
@@ -201,7 +215,7 @@ impl AudioApp {
                             if let Some([r, g, b]) = ch_cfg.color {
                                 ui_ch.color = egui::Color32::from_rgb(r, g, b);
                             } else {
-                                ui_ch.color = egui::Color32::from_rgb(63, 63, 70);
+                                ui_ch.color = egui::Color32::from_rgb(176, 176, 176);
                             }
                         }
                     }
@@ -261,7 +275,7 @@ impl AudioApp {
 
         for (i, ch) in self.channels.iter_mut().enumerate() {
             ch.name = Self::default_channel_name(i);
-            ch.color = egui::Color32::from_rgb(63, 63, 70);
+            ch.color = egui::Color32::from_rgb(176, 176, 176);
         }
 
         self.channel_num = 0;
@@ -289,7 +303,7 @@ impl AudioApp {
             }
         } else {
             // If engine wasn't running yet, just start it with these settings
-            self.start_engine(None);
+            // self.start_engine(None);
             self.show_settings = false;
         }
     }
@@ -302,7 +316,16 @@ impl eframe::App for AudioApp {
         // Keep 60 FPS repaint running for the meters
         ctx.request_repaint();
 
+        if !self.applied_initial_theme {
+            self.applied_initial_theme = true;
+            AudioApp::apply_theme_settings(ctx, &self.ui_settings);
+        }
+
         let input_devices = self.output_devices.clone();
+
+        
+        let [r, g, b] = self.ui_settings.accent_color;
+        let accent = egui::Color32::from_rgb(r, g, b);
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let mut open_settings = self.show_settings;
@@ -317,6 +340,7 @@ impl eframe::App for AudioApp {
                 is_engine,
                 has_active_config,
                 &mut open_settings,
+                || { self.refresh_devices(); },
                 || { should_stop = true; },
                 || { open_config = true; },
                 || { open_prefilled_config = true; },
@@ -343,7 +367,7 @@ impl eframe::App for AudioApp {
                 self.stop_engine();
             }
 
-            ui.separator();
+            horizontal_line(ui, accent, 1.0, None, 4.0);
             ui.add_space(10.0);
 
             // --- MAIN MIXER VIEW ---
@@ -505,7 +529,7 @@ impl eframe::App for AudioApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
 
-                if let Some(action) = render_start_menu(ui, &mut self.channel_num, &mut self.pending_delete) {
+                if let Some(action) = render_start_menu(ui, &mut self.channel_num, &mut self.pending_delete, &self.ui_settings) {
                     match action {
                         StartMenuAction::LoadConfig(path) => {
                             self.active_config_path = Some(path.clone());
@@ -540,6 +564,13 @@ impl eframe::App for AudioApp {
 
             // --- SETTINGS & HOT-SWAP MODAL POPUP ---
             if self.show_settings {
+                let light_mode = self
+                    .draft_light_mode
+                    .get_or_insert_with(|| matches!(self.ui_settings.theme, ThemeMode::Light));
+                let accent_color = self
+                    .draft_accent_color
+                    .get_or_insert(self.ui_settings.accent_color);
+
                 let apply = render_settings_modal(
                     ui.ctx(),
                     &mut self.show_settings,
@@ -547,11 +578,46 @@ impl eframe::App for AudioApp {
                     &mut self.selected_input,
                     &self.output_devices,
                     &mut self.selected_monitor,
+                    light_mode,
+                    accent_color,
                 );
 
                 if apply {
+                    let next_light_mode = self
+                        .draft_light_mode
+                        .unwrap_or_else(|| matches!(self.ui_settings.theme, ThemeMode::Light));
+                    let next_accent = self
+                        .draft_accent_color
+                        .unwrap_or(self.ui_settings.accent_color);
+
+                    self.ui_settings.theme = if next_light_mode {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    };
+                    self.ui_settings.accent_color = next_accent;
+                    self.ui_settings.normalize();
+
+                    if let Err(e) = save_ui_settings(ui_settings_path(), &self.ui_settings) {
+                        self.toasts.push(
+                            ctx,
+                            ToastKind::Error,
+                            format!("Failed to save UI settings: {e}"),
+                            3.0,
+                        );
+                    }
+
+                    self.draft_light_mode = None;
+                    self.draft_accent_color = None;
                     self.apply_device_changes();
+                } else if !self.show_settings {
+                    // Discarded / closed without applying
+                    self.draft_light_mode = None;
+                    self.draft_accent_color = None;
                 }
+            } else {
+                self.draft_light_mode = None;
+                self.draft_accent_color = None;
             }
 
             if self.show_config {
@@ -603,6 +669,7 @@ impl eframe::App for AudioApp {
                     self.engine.as_ref(),
                     &mut self.master_meter_state,
                     &mut self.monitor_meter_state,
+                    &self.ui_settings,
                 );
             }
 

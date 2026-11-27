@@ -316,7 +316,7 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
                         // 3. Vertical Volume Fader
                         let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
                                                 
-                        if rotary_dial(ui, &mut strip_vol, 0.0..=2.0, Some(*accent_color)).changed() {
+                        if rotary_dial(ui, &mut strip_vol, 0.0..=2.0, None, Some(*accent_color)).changed() {
                             slot.strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
                         }
 
