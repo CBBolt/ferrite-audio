@@ -15,6 +15,7 @@ pub enum StartMenuAction {
 pub fn render_start_menu(
     ui: &mut egui::Ui,
     aux_channels: &mut usize,
+    show_help: &mut bool,
     mut pending_delete: &mut Option<PathBuf>,
     ui_settings: &UiSettings,
 ) -> Option<StartMenuAction> {
@@ -28,9 +29,6 @@ pub fn render_start_menu(
     *aux_channels = (*aux_channels).min(MAX_AUX_CHANNELS);
 
     ui.vertical(|ui| {
-        ui.heading("Audio Engine Menu");
-        ui.add_space(6.0);
-
         let session_card_width = 180.0;
 
         ui.with_layout(
@@ -38,94 +36,112 @@ pub fn render_start_menu(
             |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(12.0, 0.0);
 
-                // 1. Left: New Session card
-                egui::Frame::default()
-                    .fill(ui.visuals().faint_bg_color)
-                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(65, 68, 76)))
-                    .rounding(6.0)
-                    .inner_margin(egui::Margin::same(12.0))
-                    .show(ui, |ui| {
-                        ui.set_width(session_card_width);
-                        ui.set_max_width(session_card_width);
+                ui.vertical(|ui| {
 
-                        ui.vertical(|ui| {
-                            ui.strong("New Session");
-                            ui.add_space(6.0);
+                    // 1. Left: New Session card
+                    egui::Frame::default()
+                        .fill(ui.visuals().faint_bg_color)
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(65, 68, 76)))
+                        .rounding(6.0)
+                        .inner_margin(egui::Margin::same(12.0))
+                        .show(ui, |ui| {
+                            ui.set_width(session_card_width);
+                            ui.set_max_width(session_card_width);
 
-                            let style = SliderStyle {
-                                accent,
-                                frame_fill: theme.card_fill,
-                                ..Default::default()
-                            };
+                            ui.vertical(|ui| {
+                                ui.strong("New Session");
+                                ui.add_space(6.0);
 
-                            framed_slider(
-                                ui,
-                                "Aux Channels",
-                                aux_channels,
-                                0..=MAX_AUX_CHANNELS,
-                                style,
-                            );
+                                let style = SliderStyle {
+                                    accent,
+                                    frame_fill: theme.card_fill,
+                                    ..Default::default()
+                                };
 
-                            ui.add_space(6.0);
+                                framed_slider(
+                                    ui,
+                                    "Aux Channels",
+                                    aux_channels,
+                                    0..=MAX_AUX_CHANNELS,
+                                    style,
+                                );
 
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Total slots: {}",
-                                    1 + *aux_channels,
-                                ))
-                                .weak(),
-                            );
+                                ui.add_space(6.0);
 
-                            ui.add_space(5.0);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Total slots: {}",
+                                        1 + *aux_channels,
+                                    ))
+                                    .weak(),
+                                );
 
-                            ui.horizontal(|ui| {
-                                ui.horizontal(|ui| {
-                                    let mic_image = egui::Image::new(egui::include_image!("../../assets/microphone.svg"));
-                                    let tinted_image = mic_image
-                                        .tint(theme.text_primary)
-                                        .max_size(egui::vec2(16.0, 16.0));
-
-                                    ui.add(tinted_image);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new("1"),
-                                        )
-                                    );
-                                });
-
-                               vertical_line(ui, theme.text_primary, 1.0, None, 4.0);
+                                ui.add_space(5.0);
 
                                 ui.horizontal(|ui| {
-                                    let speaker_image = egui::Image::new(egui::include_image!("../../assets/speaker.svg"));
-                                    let tinted_image = speaker_image
-                                        .tint(theme.text_primary)
-                                        .max_size(egui::vec2(16.0, 16.0));
+                                    ui.horizontal(|ui| {
+                                        let mic_image = egui::Image::new(egui::include_image!("../../assets/microphone.svg"));
+                                        let tinted_image = mic_image
+                                            .tint(theme.text_primary)
+                                            .max_size(egui::vec2(16.0, 16.0));
 
-                                    ui.add(tinted_image);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(format!("{}", *aux_channels)),
-                                        )
-                                    );
+                                        ui.add(tinted_image);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new("1"),
+                                            )
+                                        );
+                                    });
+
+                                vertical_line(ui, theme.text_primary, 1.0, None, 4.0);
+
+                                    ui.horizontal(|ui| {
+                                        let speaker_image = egui::Image::new(egui::include_image!("../../assets/speaker.svg"));
+                                        let tinted_image = speaker_image
+                                            .tint(theme.text_primary)
+                                            .max_size(egui::vec2(16.0, 16.0));
+
+                                        ui.add(tinted_image);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("{}", *aux_channels)),
+                                            )
+                                        );
+                                    });
                                 });
+
+                                ui.add_space(10.0);
+
+                                let launch_btn = egui::Button::new(
+                                    egui::RichText::new("🚀 Launch Audio Engine")
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(accent)
+                                .rounding(6.0)
+                                .min_size(egui::vec2(ui.available_width(), 32.0));
+
+                                if ui.add(launch_btn).clicked() {
+                                    action = Some(StartMenuAction::NewConfig);
+                                }
                             });
-
-                            ui.add_space(10.0);
-
-                            let launch_btn = egui::Button::new(
-                                egui::RichText::new("🚀 Launch Audio Engine")
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .fill(accent)
-                            .rounding(6.0)
-                            .min_size(egui::vec2(ui.available_width(), 32.0));
-
-                            if ui.add(launch_btn).clicked() {
-                                action = Some(StartMenuAction::NewConfig);
-                            }
                         });
-                    });
+
+                    ui.add_space(50.0);
+
+                    let help_btn = egui::Button::new(
+                        egui::RichText::new("Start Here / Help")
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(accent)
+                    .rounding(6.0);
+
+                    if ui.add_sized(egui::vec2(session_card_width + 24.0, 50.0), help_btn).clicked() {
+                        *show_help = true;
+                    }
+
+                });
                 
                 vertical_line(ui, accent, 2.0, None, 4.0);
 
@@ -155,6 +171,7 @@ pub fn render_start_menu(
                                                 if let Some(card_outcome) = config_card_ui(
                                                     ui,
                                                     item,
+                                                    accent,
                                                     &mut pending_delete,
                                                     |path| delete_config(path).map_err(|e| e.to_string()),
                                                 ) {

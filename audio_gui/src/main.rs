@@ -3,27 +3,26 @@ mod layout;
 mod theme;
 mod config;
 
-use std::time::Duration;
-use std::thread;
 use std::path::{Path, PathBuf};
 use cpal::traits::{DeviceTrait, HostTrait};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 
+use std::time::{Duration};
+
 use audio_core::{AudioEngine, EffectConfigState, 
-    verify_virtual_drivers, set_voicemeeter_devices_enabled,
-    save_config, load_config, config_file_path_for_name, EngineConfig,
+    save_config, load_config, config_file_path_for_name, EngineConfig, 
+    DeviceOpTask
 };
 
-use ui::{channel_strip_ui, load_icon, show_yes_no_viewport, 
-    YesNoPopupConfig, ToastKind, ToastManager, horizontal_line};
+use ui::{channel_strip_ui, load_icon, ToastKind, ToastManager, horizontal_line};
 use layout::{render_top_bar, render_bottom_tray, render_settings_modal, 
-    render_start_menu, render_config_modal, StartMenuAction};
+    render_start_menu, render_config_modal, render_help_modal, StartMenuAction, 
+    VirtualDriverSetup, DriverSetupOutcome};
 use config::{
     load_ui_settings_or_default, save_ui_settings, ui_settings_path, UiSettings,
 };
 use crate::theme::{set_app_theme, ThemeMode};
-
 
 pub struct ChannelStateData {
     pub name: String,
@@ -42,6 +41,7 @@ pub struct AudioApp {
     pub show_settings: bool,
     pub show_tray: bool,
     pub show_config: bool,
+    pub show_help: bool,
     pub active_config_path: Option<PathBuf>,
     pub pending_delete: Option<PathBuf>,
     pub config_modal_prefill: Option<String>,
@@ -50,12 +50,10 @@ pub struct AudioApp {
     pub applied_initial_theme: bool,
     pub draft_light_mode: Option<bool>,
     pub draft_accent_color: Option<[u8; 3]>,
+    pub draft_manage_virtual_devices: Option<bool>,
 
-    pub drivers_ok: bool,
+    pub driver_setup: VirtualDriverSetup,
     pub checked_virtual_drivers: bool,
-    pub uac_choice: Option<bool>,
-    pub uac_prompt_done: bool,
-    pub continue_anyway_choice: Option<bool>,
     pub toasts: ToastManager,
     
     // Hardware device caching & selections
@@ -64,6 +62,11 @@ pub struct AudioApp {
     pub selected_input: String,
     pub selected_monitor: String,
     pub error_message: Option<String>,
+
+    pub close_op_task: DeviceOpTask,
+    pub closing_cleanup_done: bool,
+    pub closing_in_progress: bool,
+    pub is_closing_devices: bool,
 }
 
 impl AudioApp {
@@ -90,6 +93,7 @@ impl AudioApp {
             show_settings: false,
             show_tray: true,
             show_config: false,
+            show_help: false,
             active_config_path: None,
             pending_delete: None,
             config_modal_prefill: None,
@@ -98,12 +102,10 @@ impl AudioApp {
             applied_initial_theme: false,
             draft_light_mode: None,
             draft_accent_color: None,
+            draft_manage_virtual_devices: None,
 
-            drivers_ok: false,
+            driver_setup: VirtualDriverSetup::default(),
             checked_virtual_drivers: false,
-            uac_choice: None,
-            uac_prompt_done: false,
-            continue_anyway_choice: None,
             toasts: ToastManager::new(),
 
             input_devices: Vec::new(),
@@ -111,6 +113,11 @@ impl AudioApp {
             selected_input: String::new(),
             selected_monitor: String::new(),
             error_message: None,
+
+            close_op_task: DeviceOpTask::default(),
+            closing_cleanup_done: false,
+            closing_in_progress: false,
+            is_closing_devices: false,
         };
 
         // Populate device lists immediately
@@ -183,40 +190,37 @@ impl AudioApp {
     }
 
     pub fn start_engine(&mut self, config_path: Option<&Path>) {
+        // Stage channel name & color updates so they only apply if engine startup succeeds
+        let mut pending_channel_styles: Vec<(usize, String, egui::Color32)> = Vec::new();
+
         let loaded_cfg = match config_path {
             Some(path) => match load_config(path) {
                 Ok(mut cfg) => {
-                    self.channel_num = cfg.aux_channels.clamp(0, 6);
-                    if !cfg.mic_device.is_empty() {
-                        self.selected_input = cfg.mic_device.clone();
-                    }
-                    if !cfg.monitor_output.is_empty() {
-                        self.selected_monitor = cfg.monitor_output.clone();
-                    }
                     if cfg.master_output.trim().is_empty() {
                         cfg.master_output = "CABLE Input".to_string();
                     }
 
-                    // Apply friendly name & color from config to GUI channel state
                     for (i, ch_cfg) in cfg.channels.iter().enumerate() {
-                        if let Some(ui_ch) = self.channels.get_mut(i) {
+                        if i < self.channels.len() {
                             let fallback = if i == 0 {
                                 "Microphone".to_string()
                             } else {
                                 format!("Aux {}", i)
                             };
 
-                            ui_ch.name = if !ch_cfg.name.trim().is_empty() {
+                            let name = if !ch_cfg.name.trim().is_empty() {
                                 ch_cfg.name.clone()
                             } else {
                                 fallback
                             };
 
-                            if let Some([r, g, b]) = ch_cfg.color {
-                                ui_ch.color = egui::Color32::from_rgb(r, g, b);
+                            let color = if let Some([r, g, b]) = ch_cfg.color {
+                                egui::Color32::from_rgb(r, g, b)
                             } else {
-                                ui_ch.color = egui::Color32::from_rgb(176, 176, 176);
-                            }
+                                egui::Color32::from_rgb(176, 176, 176)
+                            };
+
+                            pending_channel_styles.push((i, name, color));
                         }
                     }
 
@@ -245,6 +249,24 @@ impl AudioApp {
 
         match result {
             Ok(engine) => {
+                // Commit config fields and channel styles only after engine startup succeeds
+                if let Some(cfg) = loaded_cfg {
+                    self.channel_num = cfg.aux_channels.clamp(0, 6);
+                    if !cfg.mic_device.is_empty() {
+                        self.selected_input = cfg.mic_device;
+                    }
+                    if !cfg.monitor_output.is_empty() {
+                        self.selected_monitor = cfg.monitor_output;
+                    }
+                }
+
+                for (i, name, color) in pending_channel_styles {
+                    if let Some(ui_ch) = self.channels.get_mut(i) {
+                        ui_ch.name = name;
+                        ui_ch.color = color;
+                    }
+                }
+
                 self.engine = Some(Arc::new(Mutex::new(engine)));
                 self.error_message = None;
             }
@@ -321,14 +343,73 @@ impl eframe::App for AudioApp {
             AudioApp::apply_theme_settings(ctx, &self.ui_settings);
         }
 
-        let input_devices = self.output_devices.clone();
+        // Intercept initial close request once so we can paint a closing indicator
+        // and disable virtual devices before exiting.
+        if !self.closing_cleanup_done
+            && !self.close_op_task.is_running()
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            if self.ui_settings.manage_virtual_devices_on_lifecycle {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.stop_engine();
+                self.close_op_task.start(false, Duration::ZERO);
+                ctx.request_repaint();
+            } else {
+                self.closing_cleanup_done = true;
+            }
+        }
 
+        let input_devices = self.output_devices.clone();
         
         let [r, g, b] = self.ui_settings.accent_color;
         let accent = egui::Color32::from_rgb(r, g, b);
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.close_op_task.is_running() {
+                let screen_rect = ctx.screen_rect();
+
+                egui::Area::new(egui::Id::new("closing_backdrop"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(screen_rect.min)
+                    .show(ctx, |ui| {
+                        let (_, rect) = ui.allocate_space(screen_rect.size());
+                        let _ = ui.interact(rect, ui.id().with("block"), egui::Sense::click());
+                        ui.painter()
+                            .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(170));
+                    });
+
+                egui::Window::new("Closing Application")
+                    .order(egui::Order::Foreground)
+                    .collapsible(false)
+                    .resizable(false)
+                    .pivot(egui::Align2::CENTER_CENTER)
+                    .default_pos(screen_rect.center())
+                    .show(ctx, |ui| {
+                        ui.set_min_size(egui::vec2(320.0, 110.0));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.add_space(8.0);
+                            ui.strong("Disabling virtual audio devices...");
+                        });
+                        ui.add_space(8.0);
+                        ui.label("Stopping audio engine and cleaning up PnP endpoints.");
+                    });
+
+                if let Some(res) = self.close_op_task.poll() {
+                    if let Err(e) = res {
+                        eprintln!("❌ Failed to disable virtual devices on close: {e}");
+                    }
+                    self.closing_cleanup_done = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+
+                ctx.request_repaint();
+            }
+
             let mut open_settings = self.show_settings;
+            let mut open_help = self.show_help;
+
             let is_engine = self.engine.is_some();
             let has_active_config = self.active_config_path.is_some();
             let mut should_stop = false;
@@ -337,9 +418,11 @@ impl eframe::App for AudioApp {
 
             render_top_bar(
                 ui,
+                accent,
                 is_engine,
                 has_active_config,
                 &mut open_settings,
+                &mut open_help,
                 || { self.refresh_devices(); },
                 || { should_stop = true; },
                 || { open_config = true; },
@@ -347,6 +430,7 @@ impl eframe::App for AudioApp {
             );
 
             self.show_settings = open_settings;
+            self.show_help = open_help;
 
             if open_config {
                 self.config_modal_prefill = Some(String::new());
@@ -446,115 +530,56 @@ impl eframe::App for AudioApp {
                     });
                 });
             } else {
-                // 1. Run the initial check once on first frame
                 if !self.checked_virtual_drivers {
-                    self.checked_virtual_drivers = true;
-                    println!("Checking for virtual audio drivers (VB-Cable / Voicemeeter)...");
-                    self.drivers_ok = verify_virtual_drivers();
-
-                    if self.drivers_ok {
-                        println!("✅ Virtual audio drivers are active and ready.");
-                        self.toasts.push(ctx, ToastKind::Success, "Virtual audio drivers are active and ready", 3.0);
-                    } else {
-                        println!("⚠️ Virtual audio devices appear to be hidden or disabled.");
-                        self.toasts.push(ctx, ToastKind::Warning, "Virtual audio devices appear to be hidden or disabled", 3.0);
+                    if let Some(outcome) = self.driver_setup.update_and_ui(
+                        ctx, 
+                        ui, 
+                        &mut self.toasts, 
+                        accent,
+                        self.ui_settings.manage_virtual_devices_on_lifecycle,
+                    )
+                    {
+                        if outcome == DriverSetupOutcome::ReadyToProceed {
+                            self.checked_virtual_drivers = true;
+                        }
                     }
-                }
+                } else {
+                    let mut open_help = self.show_help;
 
-                // 2. Show UAC prompt once if drivers aren't ready and UAC hasn't been handled yet
-                if !self.drivers_ok && !self.uac_prompt_done && self.uac_choice.is_none() {
-                    self.uac_choice = show_yes_no_viewport(
-                        ctx,
-                        "uac_prompt",
-                        &YesNoPopupConfig {
-                            title: "Audio Setup".into(),
-                            heading: "Virtual Audio Drivers Disabled".into(),
-                            body: "Virtual audio devices appear to be hidden or disabled.\n\nWould you like to request administrator access (UAC) to enable them?".into(),
-                            yes_label: "Request Admin (Yes)".into(),
-                            no_label: "Skip (No)".into(),
-                            ..Default::default()
-                        },
-                    );
-                }
-
-                // 3. Handle BOTH Yes and No when uac_choice is answered
-                if let Some(wants_admin) = self.uac_choice.take() {
-                    self.uac_prompt_done = true;
-
-                    if wants_admin {
-                        println!("Enabling virtual audio devices (UAC prompt incoming)...");
-                        if let Err(e) = set_voicemeeter_devices_enabled(true) {
-                            eprintln!("❌ Failed to enable devices: {}", e);
-                            self.toasts.push(ctx, ToastKind::Error, format!("Failed to enable devices: {}", e), 3.0);
-                        } else {
-                            println!("Waiting for Windows to register audio endpoints...");
-                            self.toasts.push(ctx, ToastKind::Info, "Waiting for Windows to register audio endpoints...", 3.0);
-                            thread::sleep(Duration::from_secs(4));
-                        }
-                        self.drivers_ok = verify_virtual_drivers();
-                        if self.drivers_ok {
-                            println!("✅ Virtual audio drivers are active and ready.");
-                            self.toasts.push(ctx, ToastKind::Success, "Virtual audio drivers are active and ready", 3.0);
-                        }
-                    } else {
-                        println!("Skipping UAC elevation.");
-                    }
-                }
-
-                // 4. If still missing after UAC step finishes, show the warning prompt once
-                if !self.drivers_ok && self.uac_prompt_done && self.continue_anyway_choice.is_none() {
-                    println!("\n⚠️  WARNING: Virtual Audio Cable (VB-Cable) or Voicemeeter not detected!");
-                    println!("   The master routing output ('CABLE Input') requires VB-Cable to function properly.");
-                    println!("   You can download it free from: https://vb-audio.com/Cable/");
-
-                    self.continue_anyway_choice = show_yes_no_viewport(
-                        ctx,
-                        "missing_driver_prompt",
-                        &YesNoPopupConfig {
-                            title: "Virtual Audio Warning".into(),
-                            heading: "Virtual Audio Cable Not Detected".into(),
-                            body: "The master routing output ('CABLE Input') requires VB-Cable or Voicemeeter to function properly.\n\nDo you still want to attempt starting the engine anyway?".into(),
-                            download_url: Some("https://vb-audio.com/Cable/".into()),
-                            link_label: "Open VB-Cable Download Page".into(),
-                            yes_label: "Start Anyway".into(),
-                            no_label: "Exit Setup".into(),
-                            size: [460.0, 240.0],
-                            ..Default::default()
-                        },
-                    );
-                }
-
-                if self.continue_anyway_choice == Some(false) {
-                    println!("Exiting setup. Please install VB-Cable and try again.");
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-
-                if let Some(action) = render_start_menu(ui, &mut self.channel_num, &mut self.pending_delete, &self.ui_settings) {
-                    match action {
-                        StartMenuAction::LoadConfig(path) => {
-                            self.active_config_path = Some(path.clone());
-                            self.start_engine(Some(&path));
-                        }
-                        StartMenuAction::NewConfig => {
-                            self.active_config_path = None;
-                            self.start_engine(None);
-                        }
-                        StartMenuAction::DeletedConfig(path) => {
-                            if self.active_config_path.as_ref() == Some(&path) {
-                                self.active_config_path = None;
+                    if let Some(action) = render_start_menu(
+                        ui, 
+                        &mut self.channel_num, 
+                        &mut open_help,
+                        &mut self.pending_delete, 
+                        &self.ui_settings) {
+                        match action {
+                            StartMenuAction::LoadConfig(path) => {
+                                self.active_config_path = Some(path.clone());
+                                self.start_engine(Some(&path));
                             }
-                            let deleted_name = path
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("Config");
-                            self.toasts.push(
-                                ctx,
-                                ToastKind::Success,
-                                format!("{deleted_name} Config Deleted"),
-                                3.0,
-                            );
+                            StartMenuAction::NewConfig => {
+                                self.active_config_path = None;
+                                self.start_engine(None);
+                            }
+                            StartMenuAction::DeletedConfig(path) => {
+                                if self.active_config_path.as_ref() == Some(&path) {
+                                    self.active_config_path = None;
+                                }
+                                let deleted_name = path
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("Config");
+                                self.toasts.push(
+                                    ctx,
+                                    ToastKind::Success,
+                                    format!("{deleted_name} Config Deleted"),
+                                    3.0,
+                                );
+                            }
                         }
                     }
+                    
+                    self.show_help = open_help;
                 }
             }
 
@@ -570,6 +595,9 @@ impl eframe::App for AudioApp {
                 let accent_color = self
                     .draft_accent_color
                     .get_or_insert(self.ui_settings.accent_color);
+                let manage_virtual_devices = self
+                    .draft_manage_virtual_devices
+                    .get_or_insert(self.ui_settings.manage_virtual_devices_on_lifecycle);
 
                 let apply = render_settings_modal(
                     ui.ctx(),
@@ -580,6 +608,7 @@ impl eframe::App for AudioApp {
                     &mut self.selected_monitor,
                     light_mode,
                     accent_color,
+                    manage_virtual_devices,
                 );
 
                 if apply {
@@ -589,6 +618,9 @@ impl eframe::App for AudioApp {
                     let next_accent = self
                         .draft_accent_color
                         .unwrap_or(self.ui_settings.accent_color);
+                    let next_manage_virtual_devices = self
+                        .draft_manage_virtual_devices
+                        .unwrap_or(self.ui_settings.manage_virtual_devices_on_lifecycle);
 
                     self.ui_settings.theme = if next_light_mode {
                         ThemeMode::Light
@@ -596,6 +628,7 @@ impl eframe::App for AudioApp {
                         ThemeMode::Dark
                     };
                     self.ui_settings.accent_color = next_accent;
+                    self.ui_settings.manage_virtual_devices_on_lifecycle = next_manage_virtual_devices;
                     self.ui_settings.normalize();
 
                     if let Err(e) = save_ui_settings(ui_settings_path(), &self.ui_settings) {
@@ -609,15 +642,26 @@ impl eframe::App for AudioApp {
 
                     self.draft_light_mode = None;
                     self.draft_accent_color = None;
+                    self.draft_manage_virtual_devices = None;
                     self.apply_device_changes();
                 } else if !self.show_settings {
                     // Discarded / closed without applying
                     self.draft_light_mode = None;
                     self.draft_accent_color = None;
+                    self.draft_manage_virtual_devices = None;
                 }
             } else {
                 self.draft_light_mode = None;
                 self.draft_accent_color = None;
+                self.draft_manage_virtual_devices = None;
+            }
+
+            if self.show_help {
+                render_help_modal (
+                    ctx,
+                    &mut self.show_help,
+                    &mut self.ui_settings.accent_color
+                )
             }
 
             if self.show_config {
@@ -675,6 +719,53 @@ impl eframe::App for AudioApp {
 
             self.toasts.draw(ctx);
         });
+
+        // 2. Render closing modal for a brief moment before disabling devices and closing
+        // if let Some(started_at) = self.closing_started_at {
+        //     let screen_rect = ctx.screen_rect();
+
+        //     egui::Area::new(egui::Id::new("closing_backdrop"))
+        //         .order(egui::Order::Foreground)
+        //         .fixed_pos(screen_rect.min)
+        //         .show(ctx, |ui| {
+        //             let (_, rect) = ui.allocate_space(screen_rect.size());
+        //             let _ = ui.interact(rect, ui.id().with("block"), egui::Sense::click());
+        //             ui.painter()
+        //                 .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(170));
+        //         });
+
+        //     egui::Window::new("Closing Application")
+        //         .order(egui::Order::Foreground)
+        //         .collapsible(false)
+        //         .resizable(false)
+        //         .pivot(egui::Align2::CENTER_CENTER)
+        //         .default_pos(screen_rect.center())
+        //         .show(ctx, |ui| {
+        //             ui.set_min_size(egui::vec2(320.0, 110.0));
+        //             ui.add_space(6.0);
+        //             ui.horizontal(|ui| {
+        //                 ui.spinner();
+        //                 ui.add_space(8.0);
+        //                 ui.strong("Disabling virtual audio devices...");
+        //             });
+        //             ui.add_space(8.0);
+        //             ui.label("Cleaning up audio endpoints before exit.");
+        //         });
+
+        //     if started_at.elapsed() >= CLOSE_INDICATOR_DELAY {
+        //         println!("Disabling virtual audio devices on close...");
+        //         self.stop_engine();
+        //         if let Err(e) = set_voicemeeter_devices_enabled(false) {
+        //             eprintln!("❌ Failed to disable virtual devices on close: {}", e);
+        //         }
+
+        //         self.closing_started_at = None;
+        //         self.closing_cleanup_done = true;
+        //         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        //     }
+
+        //     ctx.request_repaint();
+        // }
     }
 }
 

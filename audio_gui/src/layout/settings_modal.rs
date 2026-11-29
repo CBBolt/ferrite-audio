@@ -1,4 +1,4 @@
-use crate::ui::{icon_button, horizontal_line};
+use crate::ui::{horizontal_line, icon_button};
 
 pub fn render_settings_modal(
     ctx: &egui::Context,
@@ -9,6 +9,7 @@ pub fn render_settings_modal(
     selected_monitor: &mut String,
     light_mode: &mut bool,
     accent_color: &mut [u8; 3],
+    manage_virtual_devices_on_lifecycle: &mut bool,
 ) -> bool {
     let mut apply_clicked = false;
 
@@ -18,7 +19,6 @@ pub fn render_settings_modal(
 
     let screen_rect = ctx.screen_rect();
 
-    
     let [r, g, b] = accent_color;
     let accent = egui::Color32::from_rgb(*r, *g, *b);
 
@@ -51,7 +51,7 @@ pub fn render_settings_modal(
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(screen_rect.center())
         .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(400.0, 300.0));
+            ui.set_min_size(egui::vec2(400.0, 320.0));
 
             ui.label("Main Microphone (Input):");
             egui::ComboBox::from_id_salt("modal_input_combo")
@@ -80,6 +80,15 @@ pub fn render_settings_modal(
                         let _response = ui.radio_value(selected_monitor, dev.clone(), dev.clone());
                     }
                 });
+
+            ui.add_space(12.0);
+            ui.checkbox(
+                manage_virtual_devices_on_lifecycle,
+                "Auto-enable/disable virtual audio devices on open & close",
+            )
+            .on_hover_text(
+                "Enable VB-Cable / Voicemeeter devices when opening and disable them when closing to reduce desktop audio clutter",
+            );
 
             ui.add_space(15.0);
             horizontal_line(ui, accent, 1.0, None, 4.0);

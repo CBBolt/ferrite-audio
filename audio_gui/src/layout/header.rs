@@ -4,9 +4,11 @@ use audio_core::open_win11_volume_mixer;
 
 pub fn render_top_bar(
     ui: &mut egui::Ui,
+    accent: egui::Color32,
     is_engine: bool,
     has_active_config: bool,
     show_settings: &mut bool,
+    show_help: &mut bool,
     mut refresh_devices: impl FnMut(),
     mut stop_engine: impl FnMut(),
     mut save_config: impl FnMut(),
@@ -16,10 +18,24 @@ pub fn render_top_bar(
         ui.heading("Audio Router - Studio Mixer");
         ui.add_space(20.0);
 
-        let theme = app_theme(ui.ctx());
-
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.horizontal(|ui| {
+                let question_icon =
+                    egui::Image::new(egui::include_image!("../../assets/question.svg"));
+                let question_resp =
+                    icon_button(ui, question_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
+                question_resp.clone().on_hover_text("Quick Help");
+
+                if question_resp.clicked() {
+                    *show_help = true;
+                }
+
+                ui.add_space(5.0);
+
+                vertical_line(ui, accent, 2.0, None, 4.0);
+
+                ui.add_space(5.0);
+                
                 let gear_icon =
                     egui::Image::new(egui::include_image!("../../assets/gear.svg"));
                 let gear_resp =
@@ -78,11 +94,11 @@ pub fn render_top_bar(
             });
 
             if is_engine {
-                ui.add_space(10.0);
+                ui.add_space(5.0);
 
-                vertical_line(ui, theme.text_primary, 2.0, None, 4.0);
+                vertical_line(ui, accent, 2.0, None, 4.0);
 
-                ui.add_space(10.0);
+                ui.add_space(5.0);
 
                 ui.horizontal(|ui| {
                     let stop_icon =

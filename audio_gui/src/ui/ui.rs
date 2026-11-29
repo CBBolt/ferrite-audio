@@ -96,88 +96,88 @@ pub fn render_popout<R>(
     inner_result
 }
 
-#[derive(Clone, Debug)]
-pub struct YesNoPopupConfig {
-    pub title: String,
-    pub heading: String,
-    pub body: String,
-    pub download_url: Option<String>,
-    pub link_label: String,
-    pub yes_label: String,
-    pub no_label: String,
-    pub size: [f32; 2],
-    pub default_on_close: bool,
-}
+// #[derive(Clone, Debug)]
+// pub struct YesNoPopupConfig {
+//     pub title: String,
+//     pub heading: String,
+//     pub body: String,
+//     pub download_url: Option<String>,
+//     pub link_label: String,
+//     pub yes_label: String,
+//     pub no_label: String,
+//     pub size: [f32; 2],
+//     pub default_on_close: bool,
+// }
 
-impl Default for YesNoPopupConfig {
-    fn default() -> Self {
-        Self {
-            title: "Confirm".to_string(),
-            heading: String::new(),
-            body: String::new(),
-            download_url: None,
-            link_label: "Open Link".to_string(),
-            yes_label: "Yes".to_string(),
-            no_label: "No".to_string(),
-            size: [440.0, 220.0],
-            default_on_close: false,
-        }
-    }
-}
+// impl Default for YesNoPopupConfig {
+//     fn default() -> Self {
+//         Self {
+//             title: "Confirm".to_string(),
+//             heading: String::new(),
+//             body: String::new(),
+//             download_url: None,
+//             link_label: "Open Link".to_string(),
+//             yes_label: "Yes".to_string(),
+//             no_label: "No".to_string(),
+//             size: [440.0, 220.0],
+//             default_on_close: false,
+//         }
+//     }
+// }
 
-pub fn show_yes_no_viewport(
-    ctx: &egui::Context,
-    id_salt: &str,
-    config: &YesNoPopupConfig,
-) -> Option<bool> {
-    let mut answer = None;
-    let icon = load_icon(include_bytes!("../../assets/icon.png"));
+// pub fn show_yes_no_viewport(
+//     ctx: &egui::Context,
+//     id_salt: &str,
+//     config: &YesNoPopupConfig,
+// ) -> Option<bool> {
+//     let mut answer = None;
+//     let icon = load_icon(include_bytes!("../../assets/icon.png"));
 
-    let builder = egui::ViewportBuilder::default()
-        .with_title(&config.title)
-        .with_inner_size(config.size)
-        .with_resizable(false)
-        .with_icon(icon)
-        .with_always_on_top();
+//     let builder = egui::ViewportBuilder::default()
+//         .with_title(&config.title)
+//         .with_inner_size(config.size)
+//         .with_resizable(false)
+//         .with_icon(icon)
+//         .with_always_on_top();
 
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id_salt), builder, |ui_ctx, _class| {
-        egui::CentralPanel::default().show(ui_ctx, |ui| {
-            if !config.heading.is_empty() {
-                ui.add_space(6.0);
-                ui.heading(&config.heading);
-            }
-            if !config.body.is_empty() {
-                ui.add_space(8.0);
-                ui.label(&config.body);
-            }
-            if let Some(ref url) = config.download_url {
-                ui.add_space(8.0);
-                if ui.link(&config.link_label).clicked() {
-                    ui_ctx.open_url(egui::OpenUrl::new_tab(url));
-                }
-            }
+//     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id_salt), builder, |ui_ctx, _class| {
+//         egui::CentralPanel::default().show(ui_ctx, |ui| {
+//             if !config.heading.is_empty() {
+//                 ui.add_space(6.0);
+//                 ui.heading(&config.heading);
+//             }
+//             if !config.body.is_empty() {
+//                 ui.add_space(8.0);
+//                 ui.label(&config.body);
+//             }
+//             if let Some(ref url) = config.download_url {
+//                 ui.add_space(8.0);
+//                 if ui.link(&config.link_label).clicked() {
+//                     ui_ctx.open_url(egui::OpenUrl::new_tab(url));
+//                 }
+//             }
 
-            ui.add_space(16.0);
-            ui.separator();
-            ui.add_space(8.0);
+//             ui.add_space(16.0);
+//             ui.separator();
+//             ui.add_space(8.0);
 
-            ui.horizontal(|ui| {
-                if ui.button(&config.yes_label).clicked() {
-                    answer = Some(true);
-                }
-                if ui.button(&config.no_label).clicked() {
-                    answer = Some(false);
-                }
-            });
-        });
+//             ui.horizontal(|ui| {
+//                 if ui.button(&config.yes_label).clicked() {
+//                     answer = Some(true);
+//                 }
+//                 if ui.button(&config.no_label).clicked() {
+//                     answer = Some(false);
+//                 }
+//             });
+//         });
 
-        if ui_ctx.input(|i| i.viewport().close_requested()) && answer.is_none() {
-            answer = Some(config.default_on_close);
-        }
-    });
+//         if ui_ctx.input(|i| i.viewport().close_requested()) && answer.is_none() {
+//             answer = Some(config.default_on_close);
+//         }
+//     });
 
-    answer
-}
+//     answer
+// }
 
 pub fn horizontal_line(
     ui: &mut egui::Ui,

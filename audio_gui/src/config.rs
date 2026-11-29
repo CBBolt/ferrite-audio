@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::theme::{ThemeMode};
+use crate::theme::ThemeMode;
 
 pub const UI_SETTINGS_FILE: &str = "settings.json";
 pub const DEFAULT_ACCENT_COLOR: [u8; 3] = [0x3B, 0x82, 0xF6]; // #3B82F6
@@ -15,13 +15,17 @@ pub struct UiSettings {
     pub theme: ThemeMode,
     /// RGB bytes for the primary GUI accent color.
     pub accent_color: [u8; 3],
+    /// When `true`, automatically enable virtual audio devices on start/open
+    /// and disable/hide them on close so they do not clutter the system.
+    pub manage_virtual_devices_on_lifecycle: bool,
 }
 
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::Light,
             accent_color: DEFAULT_ACCENT_COLOR,
+            manage_virtual_devices_on_lifecycle: false,
         }
     }
 }

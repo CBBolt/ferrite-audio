@@ -17,6 +17,7 @@ pub enum ConfigCardOutcome {
 pub fn config_card_ui<F>(
     ui: &mut egui::Ui,
     item: &ConfigSummary,
+    accent: egui::Color32,
     pending_delete: &mut Option<PathBuf>,
     delete_fn: F,
 ) -> Option<ConfigCardOutcome>
@@ -71,7 +72,7 @@ where
                             }
 
                             let trash_icon =
-                                egui::Image::new(egui::include_image!("../../assets/trash.svg"));
+                                egui::Image::new(egui::include_image!("../../assets/check.svg"));
                             let trash_resp =
                                 icon_button(ui, trash_icon, egui::vec2(20.0, 20.0), 4.0, 2.0, 
                                 Some(egui::Color32::from_rgb(180, 50, 50)));
@@ -116,7 +117,7 @@ where
                 );
             }
 
-            horizontal_line(ui, theme.text_primary, 1.0, None, 4.0);
+            horizontal_line(ui, accent, 1.0, None, 4.0);
 
             ui.add_space(4.0);
 
