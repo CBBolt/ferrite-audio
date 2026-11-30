@@ -129,6 +129,27 @@ impl EffectConfig {
             Self::Distortion { drive } => Box::new(DistortionEffect::new(drive)),
         }
     }
+
+    pub fn into_effect_with_sample_rate(&self, _sample_rate: f32) -> Box<dyn AudioEffect> {
+        match *self {
+            Self::NoiseGate { threshold, release_ms } => {
+                Box::new(NoiseGateEffect::with_sample_rate(threshold, release_ms, _sample_rate))
+            }
+            Self::Delay { delay_ms, feedback, mix } => {
+                Box::new(DelayEffect::with_sample_rate(delay_ms, feedback, mix, _sample_rate))
+            }
+            Self::Chorus { rate, depth_ms, mix } => {
+                Box::new(ChorusEffect::with_sample_rate(rate, depth_ms, mix, _sample_rate))
+            }
+            Self::RingMod { frequency } => {
+                Box::new(RingModulator::with_sample_rate(frequency, _sample_rate))
+            }
+            Self::Tremolo { rate, depth } => {
+                Box::new(TremoloEffect::with_sample_rate(rate, depth, _sample_rate))
+            }
+            _ => self.into_effect(),
+        }
+    }
 }
 
 /// UI configuration state holding slider values in the frontend.
@@ -305,6 +326,9 @@ pub struct NoiseGateEffect {
     pub release_ms: f32,
     envelope: f32,
     sample_rate: f32,
+    cached_release_ms: f32,
+    cached_sample_rate: f32,
+    coeff: f32,
 }
 
 impl NoiseGateEffect {
@@ -312,34 +336,72 @@ impl NoiseGateEffect {
         Self::with_sample_rate(threshold, release_ms, 44100.0)
     }
 
+    fn sanitize_release_ms(ms: f32) -> f32 {
+        if ms.is_finite() { ms.clamp(5.0, 2000.0) } else { 80.0 }
+    }
+
+    fn sanitize_threshold(th: f32) -> f32 {
+        if th.is_finite() { th.clamp(0.0, 0.5) } else { 0.02 }
+    }
+
+    fn sanitize_sample_rate(sr: f32) -> f32 {
+        if sr.is_finite() && sr >= 8000.0 { sr.min(192000.0) } else { 44100.0 }
+    }
+
+    fn compute_coeff(release_ms: f32, sample_rate: f32) -> f32 {
+        let release_samples = ((release_ms / 1000.0) * sample_rate).max(1.0);
+        (1.0 - (-1.0 / release_samples).exp()).clamp(0.0, 1.0)
+    }
+
     pub fn with_sample_rate(threshold: f32, release_ms: f32, sample_rate: f32) -> Self {
+        let threshold = Self::sanitize_threshold(threshold);
+        let release_ms = Self::sanitize_release_ms(release_ms);
+        let sample_rate = Self::sanitize_sample_rate(sample_rate);
+        let coeff = Self::compute_coeff(release_ms, sample_rate);
+
         Self {
-            threshold: threshold.clamp(0.0, 0.5),
-            release_ms: release_ms.clamp(5.0, 1000.0),
+            threshold,
+            release_ms,
             envelope: 0.0,
-            sample_rate: sample_rate.max(1.0),
+            sample_rate,
+            cached_release_ms: release_ms,
+            cached_sample_rate: sample_rate,
+            coeff,
         }
     }
 }
 
 impl AudioEffect for NoiseGateEffect {
     fn process(&mut self, sample: f32) -> f32 {
-        let level = sample.abs();
-        let release_samples = ((self.release_ms / 1000.0) * self.sample_rate).max(1.0);
-        let coeff = 1.0 - (-1.0 / release_samples).exp();
+        if !sample.is_finite() {
+            self.envelope = 0.0;
+            return 0.0;
+        }
 
+        let threshold = Self::sanitize_threshold(self.threshold);
+        let release_ms = Self::sanitize_release_ms(self.release_ms);
+        let sample_rate = Self::sanitize_sample_rate(self.sample_rate);
+
+        if (release_ms - self.cached_release_ms).abs() > f32::EPSILON
+            || (sample_rate - self.cached_sample_rate).abs() > f32::EPSILON
+        {
+            self.coeff = Self::compute_coeff(release_ms, sample_rate);
+            self.cached_release_ms = release_ms;
+            self.cached_sample_rate = sample_rate;
+        }
+
+        let level = sample.abs();
         if level > self.envelope {
             self.envelope = level;
         } else {
-            self.envelope += coeff * (level - self.envelope);
+            self.envelope += self.coeff * (level - self.envelope);
         }
 
-        let gain = if self.envelope >= self.threshold.clamp(0.0, 0.5) {
-            1.0
-        } else {
-            0.0
-        };
+        if !self.envelope.is_finite() {
+            self.envelope = 0.0;
+        }
 
+        let gain = if self.envelope >= threshold { 1.0 } else { 0.0 };
         sample * gain
     }
 
@@ -604,11 +666,20 @@ pub struct VarispeedEffect {
 impl VarispeedEffect {
     pub fn new(speed: f32) -> Self {
         let max_samples = 88200;
+        let clamped_speed = Self::sanitize_speed(speed);
         Self {
             buffer: vec![0.0; max_samples],
             write_idx: 0,
-            read_idx: 4000.0,
-            speed: speed.clamp(0.5, 2.0),
+            read_idx: (max_samples as f32 - 4096.0).rem_euclid(max_samples as f32),
+            speed: clamped_speed,
+        }
+    }
+
+    fn sanitize_speed(speed: f32) -> f32 {
+        if speed.is_finite() {
+            speed.clamp(0.8, 1.25)
+        } else {
+            1.0
         }
     }
 }
@@ -616,33 +687,56 @@ impl VarispeedEffect {
 impl AudioEffect for VarispeedEffect {
     fn process(&mut self, sample: f32) -> f32 {
         let len = self.buffer.len();
-        let buf_len = len as f32;
-        let speed = self.speed.clamp(0.5, 2.0);
+        if len < 4 {
+            return if sample.is_finite() { sample } else { 0.0 };
+        }
 
-        self.buffer[self.write_idx] = sample;
+        let input = if sample.is_finite() { sample } else { 0.0 };
+        let buf_len = len as f32;
+        let speed = Self::sanitize_speed(self.speed);
+        self.speed = speed;
+
+        self.buffer[self.write_idx] = input;
         self.write_idx = (self.write_idx + 1) % len;
 
-        let idx0 = (self.read_idx as usize) % len;
+        let read_wrapped = if self.read_idx.is_finite() {
+            self.read_idx.rem_euclid(buf_len)
+        } else {
+            ((self.write_idx as f32) - 4096.0).rem_euclid(buf_len)
+        };
+
+        let idx0 = (read_wrapped as usize) % len;
         let idx1 = (idx0 + 1) % len;
-        let frac = self.read_idx - self.read_idx.floor();
+        let frac = (read_wrapped - read_wrapped.floor()).clamp(0.0, 1.0);
 
         let output = self.buffer[idx0] * (1.0 - frac) + self.buffer[idx1] * frac;
 
-        self.read_idx = (self.read_idx + speed) % buf_len;
-
+        let mut next_read = (read_wrapped + speed).rem_euclid(buf_len);
         let write_f = self.write_idx as f32;
-        let distance = (write_f - self.read_idx + buf_len) % buf_len;
+        let distance = (write_f - next_read).rem_euclid(buf_len);
         if distance < 512.0 || distance > buf_len - 512.0 {
-            self.read_idx = (write_f - 4096.0 + buf_len) % buf_len;
+            next_read = (write_f - 4096.0).rem_euclid(buf_len);
         }
 
-        output
+        self.read_idx = if next_read.is_finite() {
+            next_read
+        } else {
+            (write_f - 4096.0).rem_euclid(buf_len)
+        };
+
+        if output.is_finite() {
+            output
+        } else {
+            self.reset();
+            0.0
+        }
     }
 
     fn reset(&mut self) {
         self.buffer.fill(0.0);
         self.write_idx = 0;
-        self.read_idx = 4000.0;
+        let buf_len = self.buffer.len() as f32;
+        self.read_idx = (buf_len - 4096.0).max(0.0).rem_euclid(buf_len);
     }
 
     fn name(&self) -> &'static str { "Varispeed" }

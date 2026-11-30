@@ -1,11 +1,11 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use ringbuf::HeapRb;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::effects::AudioEffect;
-use crate::config::{EngineConfig, ChannelConfig, MIN_AUX_CHANNELS, MAX_AUX_CHANNELS};
+use crate::config::{ChannelConfig, EngineConfig, MAX_AUX_CHANNELS, MIN_AUX_CHANNELS};
+use crate::effects::{AudioEffect, EffectConfig};
 
 /// A thread-safe atomic f32 implementation using AtomicU32 bit representation.
 pub struct AtomicF32 {
@@ -28,7 +28,9 @@ impl AtomicF32 {
     }
 }
 
-/// Represents an individual audio channel strip (Volume, Mute, Enabled state, and Effects Chain)
+type EffectChain = Vec<Box<dyn AudioEffect>>;
+
+/// Represents an individual audio channel strip (Volume, Mute, Enabled state, and Effects Chain).
 pub struct ChannelStrip {
     pub name: Mutex<Arc<str>>,
     pub volume: Arc<AtomicF32>,
@@ -36,11 +38,19 @@ pub struct ChannelStrip {
     pub enabled: Arc<AtomicBool>,
     pub send_to_master: Arc<AtomicBool>,
     pub send_to_monitor: Arc<AtomicBool>,
-    pub effects: Mutex<Vec<Box<dyn AudioEffect>>>,
+    /// Control-side lock used only when mutating/reading effect metadata off the audio thread.
+    effects_control: Mutex<EffectChain>,
+    /// Lock-free pointer to an `Arc<EffectChain>` read by the real-time audio callback.
+    effects_atomic: AtomicPtr<EffectChain>,
+    /// Holds retired `Arc<EffectChain>` snapshots so drops happen off the audio thread.
+    retired_chains: Mutex<Vec<Arc<EffectChain>>>,
 }
 
 impl ChannelStrip {
     pub fn new(name: impl Into<Arc<str>>, volume: f32, enabled: bool) -> Self {
+        let initial: Arc<EffectChain> = Arc::new(Vec::new());
+        let ptr = Arc::into_raw(Arc::clone(&initial)) as *mut EffectChain;
+
         Self {
             name: Mutex::new(name.into()),
             volume: Arc::new(AtomicF32::new(volume)),
@@ -48,7 +58,83 @@ impl ChannelStrip {
             enabled: Arc::new(AtomicBool::new(enabled)),
             send_to_master: Arc::new(AtomicBool::new(true)),
             send_to_monitor: Arc::new(AtomicBool::new(false)),
-            effects: Mutex::new(Vec::new()),
+            effects_control: Mutex::new(Vec::new()),
+            effects_atomic: AtomicPtr::new(ptr),
+            retired_chains: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Replaces the boxed effect at `index` and publishes a new lock-free snapshot.
+    pub fn replace_effect(&self, index: usize, effect: Box<dyn AudioEffect>) -> bool {
+        let mut replaced = false;
+        if let Ok(mut fx_list) = self.effects_control.lock() {
+            if index < fx_list.len() {
+                fx_list[index] = effect;
+                self.publish_effects_snapshot(&fx_list);
+                replaced = true;
+            }
+        }
+        if replaced {
+            self.flush_retired_effects();
+        }
+        replaced
+    }
+
+    /// Adds an already-boxed effect to this channel's processing chain.
+    pub fn add_boxed_effect(&self, effect: Box<dyn AudioEffect>) {
+        if let Ok(mut fx) = self.effects_control.lock() {
+            fx.push(effect);
+            self.publish_effects_snapshot(&fx);
+        }
+        self.flush_retired_effects();
+    }
+
+    /// Returns how many effects are currently in the chain.
+    pub fn effect_count(&self) -> usize {
+        self.effects_control
+            .lock()
+            .map(|fx| fx.len())
+            .unwrap_or(0)
+    }
+
+    /// Returns true if at least one effect is in the chain.
+    pub fn has_effects(&self) -> bool {
+        self.effect_count() > 0
+    }
+
+    /// Runs a read-only closure against the effect slice on the control side.
+    pub fn with_effects<R, F>(&self, f: F) -> Option<R>
+    where
+        F: FnOnce(&[Box<dyn AudioEffect>]) -> R,
+    {
+        self.effects_control.lock().ok().map(|fx| f(&fx))
+    }
+
+    /// Publishes a new immutable snapshot of `effects_control` for the audio callback.
+    fn publish_effects_snapshot(&self, control_list: &EffectChain) {
+        let mut cloned_list: EffectChain = Vec::with_capacity(control_list.len());
+        for fx in control_list {
+            if let Some(cfg) = fx.to_config() {
+                cloned_list.push(cfg.into_effect());
+            }
+        }
+
+        let new_arc = Arc::new(cloned_list);
+        let new_ptr = Arc::into_raw(Arc::clone(&new_arc)) as *mut EffectChain;
+        let old_ptr = self.effects_atomic.swap(new_ptr, Ordering::AcqRel);
+
+        if !old_ptr.is_null() {
+            let old_arc = unsafe { Arc::from_raw(old_ptr as *const EffectChain) };
+            if let Ok(mut retired) = self.retired_chains.lock() {
+                retired.push(old_arc);
+            }
+        }
+    }
+
+    /// Releases previously retired effect snapshots on a non-audio thread.
+    pub fn flush_retired_effects(&self) {
+        if let Ok(mut retired) = self.retired_chains.lock() {
+            retired.clear();
         }
     }
 
@@ -78,70 +164,126 @@ impl ChannelStrip {
 
     /// Add a custom effect to this channel's processing chain.
     pub fn add_effect(&self, effect: impl AudioEffect + 'static) {
-        if let Ok(mut fx) = self.effects.lock() {
+        if let Ok(mut fx) = self.effects_control.lock() {
             fx.push(Box::new(effect));
+            self.publish_effects_snapshot(&fx);
         }
+        self.flush_retired_effects();
+    }
+
+    /// Replaces the effect chain from a list of effect configurations.
+    pub fn set_effects_from_configs(&self, configs: &[EffectConfig], sample_rate: f32) {
+        if let Ok(mut fx) = self.effects_control.lock() {
+            fx.clear();
+            for cfg in configs {
+                fx.push(cfg.into_effect_with_sample_rate(sample_rate));
+            }
+            self.publish_effects_snapshot(&fx);
+        }
+        self.flush_retired_effects();
     }
 
     /// Removes a single effect at the specified index from this channel strip's chain.
     pub fn remove_effect(&self, index: usize) -> bool {
-        if let Ok(mut fx) = self.effects.lock() {
+        let mut removed = false;
+        if let Ok(mut fx) = self.effects_control.lock() {
             if index < fx.len() {
                 fx.remove(index);
-                return true;
+                self.publish_effects_snapshot(&fx);
+                removed = true;
             }
         }
-        false
+        if removed {
+            self.flush_retired_effects();
+        }
+        removed
     }
 
     /// Safely updates an effect at the given index using a closure.
-    /// This allows the UI thread to configure specific parameters on concrete effect types.
     pub fn update_effect<F>(&self, index: usize, mut update_fn: F) -> bool
     where
         F: FnMut(&mut dyn AudioEffect),
     {
-        if let Ok(mut fx_list) = self.effects.lock() {
+        let mut updated = false;
+        if let Ok(mut fx_list) = self.effects_control.lock() {
             if index < fx_list.len() {
                 update_fn(&mut *fx_list[index]);
-                return true;
+                self.publish_effects_snapshot(&fx_list);
+                updated = true;
             }
         }
-        false
+        if updated {
+            self.flush_retired_effects();
+        }
+        updated
     }
 
     /// Returns a list of strings describing the active effects currently in the chain.
     pub fn get_effect_names(&self) -> Vec<String> {
-            let mut names = Vec::new();
-            if let Ok(fx) = self.effects.lock() {
-                for (i, effect) in fx.iter().enumerate() {
-                    names.push(format!("[{}] {}", i, effect.name()));
-                }
+        let mut names = Vec::new();
+        if let Ok(fx) = self.effects_control.lock() {
+            for (i, effect) in fx.iter().enumerate() {
+                names.push(format!("[{}] {}", i, effect.name()));
             }
-            names
         }
+        names
+    }
 
+    /// Snapshots current effect configs for serialization.
+    pub fn effect_configs(&self) -> Vec<EffectConfig> {
+        self.effects_control
+            .lock()
+            .map(|fx_list| fx_list.iter().filter_map(|fx| fx.to_config()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Real-time lock-free sample processor.
     #[inline]
     pub fn process(&self, mut sample: f32) -> f32 {
         if !self.is_enabled() || self.muted.load(Ordering::Relaxed) {
             return 0.0;
         }
 
-        // 1. Run through the channel's effect chain once
-        if let Ok(mut fx_list) = self.effects.try_lock() {
-            for effect in fx_list.iter_mut() {
-                sample = effect.process(sample);
+        let ptr = self.effects_atomic.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            unsafe {
+                Arc::increment_strong_count(ptr as *const EffectChain);
+                let chain_arc = Arc::from_raw(ptr as *const EffectChain);
+                // Note: for multi-instance thread safety without mutating shared trait objects
+                // across callbacks, consider per-slot/per-callback DSP instances in effects.rs.
+                let raw_slice =
+                    std::slice::from_raw_parts_mut((*ptr).as_mut_ptr(), (*ptr).len());
+                for effect in raw_slice.iter_mut() {
+                    sample = effect.process(sample);
+                }
+                drop(chain_arc);
             }
         }
 
-        // 2. Apply channel strip volume fader
         let vol = self.volume.load(Ordering::Relaxed);
         sample * vol
     }
 
     /// Removes and resets all active effects on this channel strip.
     pub fn clear_effects(&self) {
-        if let Ok(mut fx) = self.effects.lock() {
+        if let Ok(mut fx) = self.effects_control.lock() {
             fx.clear();
+            self.publish_effects_snapshot(&fx);
+        }
+        self.flush_retired_effects();
+    }
+}
+
+impl Drop for ChannelStrip {
+    fn drop(&mut self) {
+        let ptr = *self.effects_atomic.get_mut();
+        if !ptr.is_null() {
+            unsafe {
+                drop(Arc::from_raw(ptr as *const EffectChain));
+            }
+        }
+        if let Ok(mut retired) = self.retired_chains.lock() {
+            retired.clear();
         }
     }
 }
@@ -149,15 +291,19 @@ impl ChannelStrip {
 pub struct ChannelSlot {
     pub stream: Option<Stream>,
     pub strip: Arc<ChannelStrip>,
+    pub device_name: Mutex<Option<String>>,
+    pub sample_rate: AtomicU32,
     pub master_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     pub monitor_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     pub viz_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
 }
 
 pub struct AudioEngine {
-    pub channels: Vec<ChannelSlot>, // Slot 0 = Mic, Slots 1-4 = Aux Channels 1 to 4
+    pub channels: Vec<ChannelSlot>, // Slot 0 = Mic, Slots 1..=aux_channels = Aux
     _master_output_stream: Option<Stream>,
     _monitor_output_stream: Option<Stream>,
+    master_output_name: Mutex<String>,
+    monitor_output_name: Mutex<String>,
     pub master_volume: Arc<AtomicF32>,
     pub monitor_volume: Arc<AtomicF32>,
     pub master_out_consumer: Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
@@ -186,10 +332,18 @@ impl AudioEngine {
     }
 
     pub fn stop(&mut self) {
-        // Dropping `cpal::Stream` stops the stream on most backends.
-        // If `stream` is `Option<cpal::Stream>`, `.take()` drops it immediately:
         for slot in &mut self.channels {
+            if let Some(ref stream) = slot.stream {
+                let _ = stream.pause();
+            }
             slot.stream = None;
+            slot.strip.flush_retired_effects();
+        }
+        if let Some(ref stream) = self._master_output_stream {
+            let _ = stream.pause();
+        }
+        if let Some(ref stream) = self._monitor_output_stream {
+            let _ = stream.pause();
         }
         self._master_output_stream = None;
         self._monitor_output_stream = None;
@@ -221,8 +375,12 @@ impl AudioEngine {
             config.aux_channels,
         )?;
 
-        engine.master_volume.store(config.master_volume, Ordering::Relaxed);
-        engine.monitor_volume.store(config.monitor_volume, Ordering::Relaxed);
+        engine
+            .master_volume
+            .store(config.master_volume, Ordering::Relaxed);
+        engine
+            .monitor_volume
+            .store(config.monitor_volume, Ordering::Relaxed);
 
         for (i, ch_cfg) in config.channels.iter().enumerate() {
             if i >= engine.channels.len() {
@@ -239,25 +397,22 @@ impl AudioEngine {
             strip.set_send_to_master(ch_cfg.send_to_master);
             strip.set_send_to_monitor(ch_cfg.send_to_monitor);
 
-            strip.clear_effects();
-            if !ch_cfg.effects.is_empty() {
-                if let Ok(mut fx_list) = strip.effects.lock() {
-                    for fx_cfg in &ch_cfg.effects {
-                        fx_list.push(fx_cfg.into_effect());
-                    }
-                }
-            }
-
-            // Slot 0 already opened `mic_opt` if set; open devices on aux slots (or override slot 0 if specified).
             if let Some(ref dev_name) = ch_cfg.device {
                 let trimmed = dev_name.trim();
                 let already_opened_on_slot_0 = i == 0 && mic_opt == Some(trimmed);
                 if !trimmed.is_empty() && !already_opened_on_slot_0 {
                     if let Err(e) = engine.start_channel(i, trimmed) {
-                        eprintln!("⚠️ Failed to open device '{}' on slot {}: {}", trimmed, i, e);
+                        eprintln!(
+                            "⚠️ Failed to open device '{}' on slot {}: {}",
+                            trimmed, i, e
+                        );
                     }
                 }
             }
+
+            let sr = engine.channels[i].sample_rate.load(Ordering::Relaxed) as f32;
+            let effective_sr = if sr > 1.0 { sr } else { 44100.0 };
+            strip.set_effects_from_configs(&ch_cfg.effects, effective_sr);
 
             // Set enabled after `start_channel` so disabled slots stay disabled if configured that way.
             strip.set_enabled(ch_cfg.enabled);
@@ -278,17 +433,13 @@ impl AudioEngine {
         for (i, slot) in self.channels.iter().enumerate() {
             let strip = &slot.strip;
 
-            let strip_name = strip
-                .name
-                .lock()
-                .map(|n| n.to_string())
-                .unwrap_or_else(|_| {
-                    if i == 0 {
-                        "Microphone".to_string()
-                    } else {
-                        format!("Aux {}", i)
-                    }
-                });
+            let strip_name = strip.name.lock().map(|n| n.to_string()).unwrap_or_else(|_| {
+                if i == 0 {
+                    "Microphone".to_string()
+                } else {
+                    format!("Aux {}", i)
+                }
+            });
 
             let enabled = strip.is_enabled();
             let muted = strip.muted.load(Ordering::Relaxed);
@@ -296,24 +447,28 @@ impl AudioEngine {
             let send_to_master = strip.send_to_master.load(Ordering::Relaxed);
             let send_to_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
 
-            let device = if slot.stream.is_some() && !strip_name.trim().is_empty() {
-                Some(strip_name.clone())
+            let device = if slot.stream.is_some() {
+                slot.device_name
+                    .lock()
+                    .ok()
+                    .and_then(|d| d.clone())
+                    .or_else(|| {
+                        if !strip_name.trim().is_empty() {
+                            Some(strip_name.clone())
+                        } else {
+                            None
+                        }
+                    })
             } else {
                 None
             };
 
-            let color = None;
-
-            let effects = strip
-                .effects
-                .lock()
-                .map(|fx_list| fx_list.iter().filter_map(|fx| fx.to_config()).collect())
-                .unwrap_or_default();
+            let effects = strip.effect_configs();
 
             channels_cfg.push(ChannelConfig {
                 name: strip_name,
                 device,
-                color,
+                color: None,
                 enabled,
                 muted,
                 volume,
@@ -328,6 +483,17 @@ impl AudioEngine {
             .and_then(|c| c.device.clone())
             .unwrap_or_default();
 
+        let master_output = self
+            .master_output_name
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let monitor_output = self
+            .monitor_output_name
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+
         let mut config_name = name.into();
         if config_name.trim().is_empty() {
             config_name = "Default Preset".to_string();
@@ -336,8 +502,8 @@ impl AudioEngine {
         let mut cfg = EngineConfig {
             name: config_name,
             mic_device,
-            master_output: String::new(),
-            monitor_output: String::new(),
+            master_output,
+            monitor_output,
             aux_channels,
             master_volume: self.master_volume.load(Ordering::Relaxed),
             monitor_volume: self.monitor_volume.load(Ordering::Relaxed),
@@ -373,65 +539,34 @@ impl AudioEngine {
 
         // Master output ring buffer
         let rb_master_out = HeapRb::<f32>::new(4096);
-        let (mut prod_master_out, cons_master_out) = rb_master_out.split();
+        let (prod_master_out, cons_master_out) = rb_master_out.split();
         *master_out_consumer.lock().unwrap() = Some(cons_master_out);
 
         // --- SLOT 0: Main Microphone ---
-        let mic_slot = Self::create_channel_slot(&host, mic_device_name, mic_device_name.is_some())?;
+        let mic_slot =
+            Self::create_channel_slot(&host, mic_device_name, mic_device_name.is_some())?;
         master_consumers_for_output.push(Arc::clone(&mic_slot.master_consumer));
         monitor_consumers_for_output.push(Arc::clone(&mic_slot.monitor_consumer));
         channels.push(mic_slot);
 
         // --- SLOTS 1..=aux_channels: Auxiliary Channels ---
-        for i in 1..=aux_channels {
+        for _ in 1..=aux_channels {
             let aux_slot = Self::create_channel_slot(&host, None, false)?;
             master_consumers_for_output.push(Arc::clone(&aux_slot.master_consumer));
             monitor_consumers_for_output.push(Arc::clone(&aux_slot.monitor_consumer));
             channels.push(aux_slot);
-            let _ = i;
         }
 
-        // 2. Setup Master Output Device (e.g., CABLE Input)
-        let master_dev = host.devices()?
-            .find(|d| d.name().map(|n| n.contains(master_output_name)).unwrap_or(false))
-            .ok_or_else(|| anyhow::anyhow!("Master output device '{}' not found", master_output_name))?;
-        println!("Master Output -> {}", master_dev.name()?);
-
-        let master_config: cpal::StreamConfig = master_dev.default_output_config()?.into();
         let master_volume = Arc::new(AtomicF32::new(1.0));
-        let master_vol_clone = Arc::clone(&master_volume);
-
-        let m_consumers = master_consumers_for_output;
-
-        let master_output_stream = master_dev.build_output_stream(
-            &master_config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                for sample in data.iter_mut() {
-                    let mut mixed = 0.0;
-                    for consumer_arc in m_consumers.iter() {
-                        let raw = if let Ok(mut guard) = consumer_arc.try_lock() {
-                            if let Some(ref mut cons) = *guard {
-                                cons.pop().unwrap_or(0.0)
-                            } else {
-                                0.0
-                            }
-                        } else {
-                            0.0
-                        };
-                        mixed += raw;
-                    }
-                    let m_vol = master_vol_clone.load(Ordering::Relaxed);
-                    let out_sample = (mixed * m_vol).clamp(-1.0, 1.0);
-                    *sample = out_sample;
-                    let _ = prod_master_out.push(out_sample);
-                }
-            },
-            |err| eprintln!("Master output error: {}", err),
-            None,
+        let master_output_stream = Self::build_output_stream(
+            &host,
+            master_output_name,
+            "Master",
+            master_consumers_for_output,
+            Arc::clone(&master_volume),
+            prod_master_out,
         )?;
-        master_output_stream.play()?;
 
-        // 3. Setup Monitor Output Device (e.g., Headphones)
         let monitor_volume = Arc::new(AtomicF32::new(1.0));
         let monitor_output_stream = Self::build_monitor_output_stream(
             &host,
@@ -447,11 +582,66 @@ impl AudioEngine {
             channels,
             _master_output_stream: Some(master_output_stream),
             _monitor_output_stream: Some(monitor_output_stream),
+            master_output_name: Mutex::new(master_output_name.to_string()),
+            monitor_output_name: Mutex::new(monitor_output_name.to_string()),
             master_volume,
             monitor_volume,
             master_out_consumer,
             monitor_out_consumer,
         })
+    }
+
+    /// Shared output stream builder handling multi-channel frames and level clamping.
+    fn build_output_stream(
+        host: &cpal::Host,
+        output_name: &str,
+        label: &str,
+        consumers: Vec<Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>>,
+        volume: Arc<AtomicF32>,
+        mut prod_out: ringbuf::HeapProducer<f32>,
+    ) -> Result<Stream, anyhow::Error> {
+        let dev = host
+            .devices()?
+            .find(|d| d.name().map(|n| n.contains(output_name)).unwrap_or(false))
+            .ok_or_else(|| anyhow::anyhow!("{} output device '{}' not found", label, output_name))?;
+        println!("{} Output -> {}", label, dev.name()?);
+
+        let stream_config: cpal::StreamConfig = dev.default_output_config()?.into();
+        let out_channels = (stream_config.channels as usize).max(1);
+        let label_owned = label.to_string();
+
+        let stream = dev.build_output_stream(
+            &stream_config,
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                let vol = volume.load(Ordering::Relaxed);
+                for frame in data.chunks_mut(out_channels) {
+                    let mut mixed = 0.0_f32;
+                    for consumer_arc in consumers.iter() {
+                        let raw = if let Ok(mut guard) = consumer_arc.try_lock() {
+                            if let Some(ref mut cons) = *guard {
+                                cons.pop().unwrap_or(0.0)
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        };
+                        mixed += raw;
+                    }
+
+                    let out_sample = (mixed * vol).clamp(-1.0, 1.0);
+                    for ch_sample in frame.iter_mut() {
+                        *ch_sample = out_sample;
+                    }
+                    let _ = prod_out.push(out_sample);
+                }
+            },
+            move |err| eprintln!("{} output error: {}", label_owned, err),
+            None,
+        )?;
+
+        stream.play()?;
+        Ok(stream)
     }
 
     /// Helper to build or rebuild the monitor output stream.
@@ -462,51 +652,23 @@ impl AudioEngine {
         monitor_volume: Arc<AtomicF32>,
         monitor_out_consumer: &Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     ) -> Result<Stream, anyhow::Error> {
-        let monitor_dev = host.devices()?
-            .find(|d| d.name().map(|n| n.contains(monitor_output_name)).unwrap_or(false))
-            .ok_or_else(|| anyhow::anyhow!("Monitor output device '{}' not found", monitor_output_name))?;
-        println!("Monitor Output -> {}", monitor_dev.name()?);
-
-        let monitor_config: cpal::StreamConfig = monitor_dev.default_output_config()?.into();
-
-        // Create a fresh ring buffer for this monitor stream so switching devices stays in sync
         let rb_monitor_out = HeapRb::<f32>::new(4096);
-        let (mut prod_monitor_out, cons_monitor_out) = rb_monitor_out.split();
+        let (prod_monitor_out, cons_monitor_out) = rb_monitor_out.split();
         *monitor_out_consumer.lock().unwrap() = Some(cons_monitor_out);
 
-        let mon_consumers: Vec<_> = channels.iter().map(|c| Arc::clone(&c.monitor_consumer)).collect();
-        let monitor_vol_clone = monitor_volume;
+        let mon_consumers: Vec<_> = channels
+            .iter()
+            .map(|c| Arc::clone(&c.monitor_consumer))
+            .collect();
 
-        let monitor_output_stream = monitor_dev.build_output_stream(
-            &monitor_config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                for sample in data.iter_mut() {
-                    let mut mixed = 0.0;
-                    for consumer_arc in mon_consumers.iter() {
-                        let raw = if let Ok(mut guard) = consumer_arc.try_lock() {
-                            if let Some(ref mut cons) = *guard {
-                                cons.pop().unwrap_or(0.0)
-                            } else {
-                                0.0
-                            }
-                        } else {
-                            0.0
-                        };
-                        // Audio is already processed by the input channel strip!
-                        mixed += raw;
-                    }
-                    let mon_vol = monitor_vol_clone.load(Ordering::Relaxed);
-                    let out_sample = (mixed * mon_vol).clamp(-1.0, 1.0);
-                    *sample = out_sample;
-                    let _ = prod_monitor_out.push(out_sample);
-                }
-            },
-            |err| eprintln!("Monitor output error: {}", err),
-            None,
-        )?;
-
-        monitor_output_stream.play()?;
-        Ok(monitor_output_stream)
+        Self::build_output_stream(
+            host,
+            monitor_output_name,
+            "Monitor",
+            mon_consumers,
+            monitor_volume,
+            prod_monitor_out,
+        )
     }
 
     fn create_channel_slot(
@@ -514,12 +676,13 @@ impl AudioEngine {
         device_name: Option<&str>,
         enabled: bool,
     ) -> Result<ChannelSlot, anyhow::Error> {
-        // Fall back to a default name if device_name is None
         let channel_name: Arc<str> = device_name
             .map(Arc::from)
             .unwrap_or_else(|| Arc::from("Unassigned Channel"));
 
         let strip = Arc::new(ChannelStrip::new(channel_name, 1.0, enabled));
+        let device_name_arc = Mutex::new(device_name.map(str::to_string));
+        let sample_rate = AtomicU32::new(44100);
         let master_consumer_arc = Arc::new(Mutex::new(None));
         let monitor_consumer_arc = Arc::new(Mutex::new(None));
         let viz_consumer_arc = Arc::new(Mutex::new(None));
@@ -540,26 +703,30 @@ impl AudioEngine {
             let (prod_viz, viz_cons) = rb_viz.split();
             *viz_consumer_arc.lock().unwrap() = Some(viz_cons);
 
-            stream = Some(Self::build_input_stream_for_device(
+            let (built_stream, detected_sr) = Self::build_input_stream_for_device(
                 host,
                 name,
                 Arc::clone(&strip),
                 prod_master,
                 prod_monitor,
                 prod_viz,
-            )?);
+            )?;
+            sample_rate.store(detected_sr, Ordering::Relaxed);
+            stream = Some(built_stream);
         }
 
         Ok(ChannelSlot {
             stream,
             strip,
+            device_name: device_name_arc,
+            sample_rate,
             master_consumer: master_consumer_arc,
             monitor_consumer: monitor_consumer_arc,
             viz_consumer: viz_consumer_arc,
         })
     }
 
-    /// Builds a standard input stream or automatically falls back to WASAPI loopback if given a playback device.
+    /// Builds a standard input stream or falls back to default output config (e.g., loopback).
     fn build_input_stream_for_device(
         host: &cpal::Host,
         device_name: &str,
@@ -567,45 +734,66 @@ impl AudioEngine {
         mut prod_master: ringbuf::HeapProducer<f32>,
         mut prod_monitor: ringbuf::HeapProducer<f32>,
         mut prod_viz: ringbuf::HeapProducer<f32>,
-    ) -> Result<Stream, anyhow::Error> {
+    ) -> Result<(Stream, u32), anyhow::Error> {
         let name_string = device_name.to_string();
         let name_string_for_err = name_string.clone();
 
-        // 1. Find the device
-        let device = host.devices()?
+        let device = host
+            .devices()?
             .find(|d| d.name().map(|n| n.contains(&name_string)).unwrap_or(false))
             .ok_or_else(|| anyhow::anyhow!("Device matching '{}' not found", name_string))?;
 
-        println!("-> Opening input stream for target: '{}' (Matched hardware: '{}')", name_string, device.name()?);
+        println!(
+            "-> Opening input stream for target: '{}' (Matched hardware: '{}')",
+            name_string,
+            device.name()?
+        );
 
-        // 2. Fetch config using your original fallback approach
-        let (sample_format, stream_config) = match device.default_input_config() {
-            Ok(config) => {
-                println!("   Using default input config: Sample Rate = {}, Channels = {}", config.sample_rate().0, config.channels());
-                (config.sample_format(), config.into())
-            }
-            Err(e) => {
-                println!("   Default input config failed ({}), trying output config fallback...", e);
-                let config = device.default_output_config().map_err(|err| {
-                    anyhow::anyhow!("Device '{}' does not support valid audio configurations: {}", name_string, err)
-                })?;
-                println!("   Using output config fallback: Sample Rate = {}, Channels = {}", config.sample_rate().0, config.channels());
-                (config.sample_format(), config.into())
-            }
-        };
+        let (sample_format, stream_config): (SampleFormat, cpal::StreamConfig) =
+            match device.default_input_config() {
+                Ok(config) => {
+                    println!(
+                        "   Using default input config: Sample Rate = {}, Channels = {}",
+                        config.sample_rate().0,
+                        config.channels()
+                    );
+                    (config.sample_format(), config.into())
+                }
+                Err(e) => {
+                    println!(
+                        "   Default input config failed ({}), trying output config fallback...",
+                        e
+                    );
+                    let config = device.default_output_config().map_err(|err| {
+                        anyhow::anyhow!(
+                            "Device '{}' does not support valid audio configurations: {}",
+                            name_string,
+                            err
+                        )
+                    })?;
+                    println!(
+                        "   Using output config fallback: Sample Rate = {}, Channels = {}",
+                        config.sample_rate().0,
+                        config.channels()
+                    );
+                    (config.sample_format(), config.into())
+                }
+            };
 
+        let detected_sample_rate = stream_config.sample_rate.0;
+        let in_channels = (stream_config.channels as usize).max(1);
         let err_fn = move |err| eprintln!("Error on stream '{}': {}", name_string_for_err, err);
 
         let stream = match sample_format {
             SampleFormat::F32 => device.build_input_stream(
                 &stream_config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    for &sample in data {
-                        let processed = strip.process(sample);
-                        
-                        // Check routing flags atomically per sample/block
-                        let send_master = strip.send_to_master.load(Ordering::Relaxed);
-                        let send_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
+                    let send_master = strip.send_to_master.load(Ordering::Relaxed);
+                    let send_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
+
+                    for frame in data.chunks(in_channels) {
+                        let mono = frame.iter().sum::<f32>() / (frame.len().max(1) as f32);
+                        let processed = strip.process(mono);
 
                         let _ = prod_master.push(if send_master { processed } else { 0.0 });
                         let _ = prod_monitor.push(if send_monitor { processed } else { 0.0 });
@@ -618,38 +806,54 @@ impl AudioEngine {
             SampleFormat::I16 => device.build_input_stream(
                 &stream_config,
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    for &sample in data {
-                        let converted = sample as f32 / i16::MAX as f32;
-                        let processed = strip.process(converted);
-                        
-                        // Check routing flags atomically per sample/block
-                        let send_master = strip.send_to_master.load(Ordering::Relaxed);
-                        let send_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
+                    let send_master = strip.send_to_master.load(Ordering::Relaxed);
+                    let send_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
+
+                    for frame in data.chunks(in_channels) {
+                        let mono = frame
+                            .iter()
+                            .map(|&s| s as f32 / i16::MAX as f32)
+                            .sum::<f32>()
+                            / (frame.len().max(1) as f32);
+                        let processed = strip.process(mono);
 
                         let _ = prod_master.push(if send_master { processed } else { 0.0 });
                         let _ = prod_monitor.push(if send_monitor { processed } else { 0.0 });
+                        let _ = prod_viz.push(processed);
                     }
                 },
                 err_fn,
                 None,
             )?,
-            _ => return Err(anyhow::anyhow!("Unsupported sample format for {}", name_string)),
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "Unsupported sample format for {}",
+                    name_string
+                ))
+            }
         };
 
         stream.play()?;
-        Ok(stream)
+        Ok((stream, detected_sample_rate))
     }
 
     /// Dynamically starts or swaps any channel slot on the fly.
     pub fn start_channel(&mut self, slot_index: usize, device_name: &str) -> Result<(), anyhow::Error> {
         if slot_index >= self.channels.len() {
-            return Err(anyhow::anyhow!("Invalid channel slot index. Must be between 0 and 4."));
+            let max_idx = self.channels.len().saturating_sub(1);
+            return Err(anyhow::anyhow!(
+                "Invalid channel slot index. Must be between 0 and {}.",
+                max_idx
+            ));
         }
 
         let host = cpal::default_host();
         let slot = &mut self.channels[slot_index];
 
-        slot.stream = None; // Drops existing stream and frees device
+        if let Some(ref old_stream) = slot.stream {
+            let _ = old_stream.pause();
+        }
+        slot.stream = None;
 
         let rb_master = HeapRb::<f32>::new(32768);
         let (prod_master, master_cons) = rb_master.split();
@@ -663,7 +867,7 @@ impl AudioEngine {
         let (prod_viz, viz_cons) = rb_viz.split();
         *slot.viz_consumer.lock().unwrap() = Some(viz_cons);
 
-        let new_stream = Self::build_input_stream_for_device(
+        let (new_stream, detected_sr) = Self::build_input_stream_for_device(
             &host,
             device_name,
             Arc::clone(&slot.strip),
@@ -671,12 +875,18 @@ impl AudioEngine {
             prod_monitor,
             prod_viz,
         )?;
+        slot.sample_rate.store(detected_sr, Ordering::Relaxed);
         slot.stream = Some(new_stream);
         slot.strip.set_enabled(true);
 
+        *slot.device_name.lock().unwrap() = Some(device_name.to_string());
         *slot.strip.name.lock().unwrap() = Arc::from(device_name);
 
-        let label = if slot_index == 0 { "Main Mic" } else { &format!("Aux Slot {}", slot_index) };
+        let label = if slot_index == 0 {
+            "Main Mic".to_string()
+        } else {
+            format!("Aux Slot {}", slot_index)
+        };
         println!("✅ {} active with device '{}'", label, device_name);
         Ok(())
     }
@@ -688,15 +898,21 @@ impl AudioEngine {
         }
 
         let slot = &mut self.channels[slot_index];
-        slot.stream = None; 
-        
+        if let Some(ref stream) = slot.stream {
+            let _ = stream.pause();
+        }
+        slot.stream = None;
+        *slot.device_name.lock().unwrap() = None;
+
         *slot.master_consumer.lock().unwrap() = None;
         *slot.monitor_consumer.lock().unwrap() = None;
+        *slot.viz_consumer.lock().unwrap() = None;
 
         if disable {
             slot.strip.set_enabled(false);
         }
-        
+
+        slot.strip.flush_retired_effects();
         println!("⏹️ Channel Slot [{}] stopped and removed from mix.", slot_index);
         Ok(())
     }
@@ -712,8 +928,15 @@ impl AudioEngine {
             &self.monitor_out_consumer,
         )?;
 
+        if let Some(ref old_stream) = self._monitor_output_stream {
+            let _ = old_stream.pause();
+        }
         self._monitor_output_stream = Some(new_stream);
-        println!("🎧 Successfully switched monitor output to '{}'", monitor_output_name);
+        *self.monitor_output_name.lock().unwrap() = monitor_output_name.to_string();
+        println!(
+            "🎧 Successfully switched monitor output to '{}'",
+            monitor_output_name
+        );
         Ok(())
     }
 }
