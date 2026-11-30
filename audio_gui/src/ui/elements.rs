@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use crate::theme::{app_theme};
+use crate::theme::app_theme;
 
 fn snap_to_step(raw: f32, start: f32, end: f32, step: f32) -> f32 {
     if step <= 0.0 || !step.is_finite() {

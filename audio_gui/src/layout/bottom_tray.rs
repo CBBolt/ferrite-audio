@@ -1,15 +1,16 @@
 use std::sync::{Mutex, Arc};
 use std::sync::atomic::Ordering;
-use crate::theme::{app_theme};
+
 use audio_core::{AudioEngine, AtomicF32};
 use crate::ui::{rotary_dial, audio_meter, icon_toggle_button};
 use crate::UiSettings;
+use crate::theme::app_theme;
 
 pub fn render_bottom_tray(
     ui: &mut egui::Ui,
     show_tray: &mut bool,
-    engine: Option<&std::sync::Arc<std::sync::Mutex<AudioEngine>>>, // adjust type path to your engine struct
-    master_meter_state: &mut (f32, f32), // adjust type path to your meter state struct
+    engine: Option<&std::sync::Arc<std::sync::Mutex<AudioEngine>>>,
+    master_meter_state: &mut (f32, f32),
     monitor_meter_state: &mut (f32, f32),
     ui_settings: &UiSettings,
 ) {
@@ -64,6 +65,7 @@ pub fn render_bottom_tray(
                                     &eng.master_out_consumer,
                                     master_meter_state,
                                     accent,
+                                    true,
                                 );
 
                                 ui.add_space(50.0);
@@ -75,6 +77,7 @@ pub fn render_bottom_tray(
                                     &eng.monitor_out_consumer,
                                     monitor_meter_state,
                                     accent,
+                                    false
                                 );
                             });
                         }
@@ -88,17 +91,30 @@ pub fn render_bottom_tray(
 fn render_bus_control(
     ui: &mut egui::Ui,
     label: &str,
-    volume_atomic: &Arc<AtomicF32>, // or your concrete atomic float type
+    volume_atomic: &Arc<AtomicF32>,
     meter_consumer: &Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     meter_state: &mut (f32, f32),
     accent: egui::Color32,
+    master: bool,
 ) {
     ui.vertical(|ui| {
-        ui.label(
-            egui::RichText::new(label)
-                .size(11.0)
-                .color(ui.visuals().weak_text_color()),
-        );
+        ui.horizontal(|ui| {
+            let image = if master 
+                { egui::Image::new(egui::include_image!("../../assets/out.svg")) }
+                else { egui::Image::new(egui::include_image!("../../assets/headphone.svg")) };
+
+            let tinted_image = image
+                .tint(accent)
+                .max_size(egui::vec2(16.0, 16.0));
+
+            ui.add(tinted_image);
+
+            ui.label(
+                egui::RichText::new(label)
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+        });
 
         ui.add_space(4.0);
 

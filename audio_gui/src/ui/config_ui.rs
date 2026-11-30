@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use audio_core::{ConfigSummary};
+use audio_core::ConfigSummary;
 
 use crate::theme::{app_theme, is_dark};
 use crate::ui::{icon_button, horizontal_line};

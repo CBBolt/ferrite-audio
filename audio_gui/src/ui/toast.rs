@@ -1,4 +1,4 @@
-use crate::theme::{app_theme};
+use crate::theme::app_theme;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {

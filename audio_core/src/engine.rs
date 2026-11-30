@@ -1,11 +1,11 @@
-use crate::effects::AudioEffect;
-use crate::config::{EngineConfig, ChannelConfig, MIN_AUX_CHANNELS, MAX_AUX_CHANNELS};
-
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use ringbuf::HeapRb;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+
+use crate::effects::AudioEffect;
+use crate::config::{EngineConfig, ChannelConfig, MIN_AUX_CHANNELS, MAX_AUX_CHANNELS};
 
 /// A thread-safe atomic f32 implementation using AtomicU32 bit representation.
 pub struct AtomicF32 {

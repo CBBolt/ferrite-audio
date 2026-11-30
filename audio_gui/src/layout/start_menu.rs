@@ -1,9 +1,9 @@
+use std::path::PathBuf;
+
 use audio_core::{list_saved_configs, delete_config, MAX_AUX_CHANNELS};
 use crate::ui::{config_card_ui, ConfigCardOutcome, framed_slider, SliderStyle, vertical_line};
-use std::path::{PathBuf};
-
-use crate::theme::{app_theme};
-use crate::config::{UiSettings};
+use crate::theme::app_theme;
+use crate::config::UiSettings;
 
 #[derive(Debug, Clone)]
 pub enum StartMenuAction {
@@ -137,7 +137,7 @@ pub fn render_start_menu(
                     .fill(accent)
                     .rounding(6.0);
 
-                    if ui.add_sized(egui::vec2(session_card_width + 24.0, 50.0), help_btn).clicked() {
+                    if ui.add_sized(egui::vec2(session_card_width + 24.0, 40.0), help_btn).clicked() {
                         *show_help = true;
                     }
 

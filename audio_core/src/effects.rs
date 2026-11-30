@@ -50,6 +50,40 @@ impl EffectTypeSelection {
             Self::Distortion => "Distortion / Overdrive",
         }
     }
+
+    pub fn summary(&self) -> &'static str {
+        match self {
+            Self::Gain => "Adjusts overall signal level (1.0 = unchanged, >1.0 = boost).",
+            Self::Limiter => "Caps peaks at the threshold so loud signals do not clip past it.",
+            Self::NoiseGate => "Silences quiet background noise below the threshold after release_ms.",
+            Self::LowPass => "Softens highs using a normalized cutoff factor (lower = darker, 1.0 = full).",
+            Self::HighPass => "Trims low-end rumble using a normalized cutoff factor (higher = more cut).",
+            Self::Delay => "Creates echoes using delay time, feedback repeats, and wet/dry mix.",
+            Self::Chorus => "Thickens audio with a modulated short delay and LFO rate/depth.",
+            Self::Varispeed => "Changes playback speed (1.0 = normal), affecting both pitch and timing.",
+            Self::RingMod => "Multiplies audio by a sine wave for metallic or robotic tones.",
+            Self::Bitcrusher => "Lowers bit depth and downsamples for retro lo-fi texture.",
+            Self::Tremolo => "Pulses volume up and down at a set rate and depth.",
+            Self::Distortion => "Adds soft/hard tanh saturation as drive increases.",
+        }
+    }
+
+    pub fn best_values(&self) -> &'static str {
+        match self {
+            Self::Gain => "Gain: 1.0 (or 1.1–1.5 for quiet sources)",
+            Self::Limiter => "Threshold: 0.90–0.95",
+            Self::NoiseGate => "Threshold: 0.015–0.03, Release: 80–150 ms",
+            Self::LowPass => "Cutoff: 0.35–0.65 (subtle) / 0.15–0.25 (muffled)",
+            Self::HighPass => "Cutoff: 0.70–0.90",
+            Self::Delay => "Delay: 200–350 ms, Feedback: 0.30–0.45, Mix: 0.20–0.35",
+            Self::Chorus => "Rate: 0.8–1.8 Hz, Depth: 3–6 ms, Mix: 0.25–0.40",
+            Self::Varispeed => "Speed: 0.85–1.15 (subtle) / 0.75 or 1.3 (stylized)",
+            Self::RingMod => "Frequency: 30–120 Hz (gritty) / 200–600 Hz (metallic)",
+            Self::Bitcrusher => "Bits: 6–10, Downsample: 2–6",
+            Self::Tremolo => "Rate: 3–6 Hz, Depth: 0.40–0.70",
+            Self::Distortion => "Drive: 3–8 (warm) / 15–30 (heavy)",
+        }
+    }
 }
 
 /// Serializable effect configuration for JSON config files and presets.
@@ -124,7 +158,7 @@ pub struct EffectConfigState {
 impl Default for EffectConfigState {
     fn default() -> Self {
         Self {
-            selected_type: EffectTypeSelection::Gain,
+            selected_type: EffectTypeSelection::Bitcrusher,
             gain_val: 1.0,
             limiter_val: 0.95,
             gate_threshold: 0.02,

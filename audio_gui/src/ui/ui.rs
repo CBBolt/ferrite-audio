@@ -1,4 +1,4 @@
-use crate::theme::{app_theme};
+use crate::theme::app_theme;
 
 pub fn load_icon(png_bytes: &[u8]) -> egui::IconData {
     let img = image::load_from_memory(png_bytes)
@@ -96,89 +96,6 @@ pub fn render_popout<R>(
     inner_result
 }
 
-// #[derive(Clone, Debug)]
-// pub struct YesNoPopupConfig {
-//     pub title: String,
-//     pub heading: String,
-//     pub body: String,
-//     pub download_url: Option<String>,
-//     pub link_label: String,
-//     pub yes_label: String,
-//     pub no_label: String,
-//     pub size: [f32; 2],
-//     pub default_on_close: bool,
-// }
-
-// impl Default for YesNoPopupConfig {
-//     fn default() -> Self {
-//         Self {
-//             title: "Confirm".to_string(),
-//             heading: String::new(),
-//             body: String::new(),
-//             download_url: None,
-//             link_label: "Open Link".to_string(),
-//             yes_label: "Yes".to_string(),
-//             no_label: "No".to_string(),
-//             size: [440.0, 220.0],
-//             default_on_close: false,
-//         }
-//     }
-// }
-
-// pub fn show_yes_no_viewport(
-//     ctx: &egui::Context,
-//     id_salt: &str,
-//     config: &YesNoPopupConfig,
-// ) -> Option<bool> {
-//     let mut answer = None;
-//     let icon = load_icon(include_bytes!("../../assets/icon.png"));
-
-//     let builder = egui::ViewportBuilder::default()
-//         .with_title(&config.title)
-//         .with_inner_size(config.size)
-//         .with_resizable(false)
-//         .with_icon(icon)
-//         .with_always_on_top();
-
-//     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id_salt), builder, |ui_ctx, _class| {
-//         egui::CentralPanel::default().show(ui_ctx, |ui| {
-//             if !config.heading.is_empty() {
-//                 ui.add_space(6.0);
-//                 ui.heading(&config.heading);
-//             }
-//             if !config.body.is_empty() {
-//                 ui.add_space(8.0);
-//                 ui.label(&config.body);
-//             }
-//             if let Some(ref url) = config.download_url {
-//                 ui.add_space(8.0);
-//                 if ui.link(&config.link_label).clicked() {
-//                     ui_ctx.open_url(egui::OpenUrl::new_tab(url));
-//                 }
-//             }
-
-//             ui.add_space(16.0);
-//             ui.separator();
-//             ui.add_space(8.0);
-
-//             ui.horizontal(|ui| {
-//                 if ui.button(&config.yes_label).clicked() {
-//                     answer = Some(true);
-//                 }
-//                 if ui.button(&config.no_label).clicked() {
-//                     answer = Some(false);
-//                 }
-//             });
-//         });
-
-//         if ui_ctx.input(|i| i.viewport().close_requested()) && answer.is_none() {
-//             answer = Some(config.default_on_close);
-//         }
-//     });
-
-//     answer
-// }
-
 pub fn horizontal_line(
     ui: &mut egui::Ui,
     color: egui::Color32,
@@ -237,7 +154,7 @@ pub fn icon_button(
 
     // Define theme colors
     let fill_color = if is_hovered {
-        theme.text_muted // Zinc 700 hover background
+        theme.text_muted
     } else {
         egui::Color32::TRANSPARENT // Default background
     };
@@ -250,7 +167,6 @@ pub fn icon_button(
         theme.text_primary
     };
 
-    // Draw background fill with rounded corners
     ui.painter().rect_filled(rect, rounding, fill_color);
 
     // Apply padding manually so it works across egui versions
@@ -386,4 +302,34 @@ pub fn icon_toggle_button(
     }
 
     response
+}
+
+pub fn mic_cable_notice_frame(ui: &mut egui::Ui, accent: egui::Color32) {
+    let theme = app_theme(ui.ctx());
+
+    let response = egui::Frame::default()
+        .fill(theme.card_fill)
+        .rounding(6.0)
+        .stroke(egui::Stroke::new(1.5_f32, accent))
+        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+
+                ui.label(
+                    egui::RichText::new("Mic  >  Cable Output")
+                        .size(12.0)
+                        .color(accent)
+                        .strong(),
+                );
+
+                let mic_icon = egui::Image::new(egui::include_image!("../../assets/microphone.svg"))
+                    .tint(accent)
+                    .max_size(egui::vec2(14.0, 14.0));
+                ui.add(mic_icon);
+            });
+        })
+        .response;
+
+    response.on_hover_text("Set your app/system mic input to Cable Output to use the Audio Mixer.");
 }

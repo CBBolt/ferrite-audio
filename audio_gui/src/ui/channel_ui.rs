@@ -1,6 +1,6 @@
 use audio_core::{ChannelSlot, EffectConfigState};
 
-use crate::theme::{app_theme};
+use crate::theme::app_theme;
 use crate::ui::{PopoutConfig, render_popout, 
     horizontal_line, vertical_line, icon_button, icon_toggle_button, 
     effect_rack_ui, rotary_dial, audio_meter};
@@ -35,11 +35,10 @@ pub fn render_color_picker_popup(
     });
 }
 
-// Define a reusable struct or just a clean function signature
 pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
     ui: &mut egui::Ui,
-    name: &mut String,                 // Changed from &str to &mut String
-    accent_color: &mut egui::Color32,  // Changed to a mutable reference
+    name: &mut String,                 
+    accent_color: &mut egui::Color32,
     index: usize,
     config: &mut EffectConfigState,
     slot: &ChannelSlot,
@@ -58,11 +57,10 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
 {
     let theme = app_theme(ui.ctx());
 
-    // Custom Frame styling for the card
     egui::Frame::default()
-        .fill(theme.card_fill) // Zinc 900
+        .fill(theme.card_fill)
         .rounding(8.0)
-        .stroke(egui::Stroke::new(2.5_f32, *accent_color)) // Zinc 700
+        .stroke(egui::Stroke::new(2.5_f32, *accent_color))
         .inner_margin(egui::Margin::symmetric(6.0, 3.0))
         .shadow(egui::Shadow {
             offset: egui::vec2(0.0, 4.0),
@@ -104,10 +102,8 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
                              Some(*accent_color)
                         );
 
-                        // Optional: Add a helpful tooltip showing the effect name on hover
                         let response = response.on_hover_text("Change Device");
 
-                        // Notice `set_min_width(110.0)` so multi-slider popouts (like Delay) can expand
                         let config = PopoutConfig {
                             width: None,
                             ..Default::default()
@@ -126,7 +122,7 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
                                 let mut pending_start: Option<String> = None;
                                 let mut pending_stop = false;
 
-                                // Optional header showing active device & Stop button
+                                // Header showing active device & Stop button
                                 popup_ui.horizontal(|ui| {
                                     let status_text = if has_stream {
                                         if active_name.is_empty() {
@@ -159,7 +155,7 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
                                     }
                                 });
 
-                                popup_ui.separator();
+                                horizontal_line(popup_ui, *accent_color, 2.0, None, 4.0);
 
                                 egui::ScrollArea::vertical()
                                     .max_height(200.0)
@@ -251,11 +247,8 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
                                 let circle_icon = egui::Image::new(egui::include_image!("../../assets/circle.svg"));
 
                                 let color = if is_active { egui::Color32::from_rgb(52, 235, 91) } else { egui::Color32::from_rgb(239, 68, 68) };
-
                                 let response = icon_button(ui, circle_icon, egui::vec2(20.0, 20.0), 4.0, 3.0, Some(color));
-
                                 let hover_text = if is_active { "Disable Channel" } else { "Enable Channel" };
-
                                 response.clone().on_hover_text(hover_text);
 
                                 if response.clicked() {
@@ -286,6 +279,7 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
 
                     ui.add_space(4.0);
 
+                    // Effect Rack and Audio Meter
                     ui.horizontal(|ui| {
                         let strip = &slot.strip;
                         effect_rack_ui(ui, index, accent_color, strip, config);
@@ -311,10 +305,8 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
                     horizontal_line(ui, *accent_color, 2.0, None, 1.0);
                     ui.add_space(4.0);
 
-                    // 2. Mute / Solo Toggle Buttons
+                    // Volume, Mute, Routing Buttons
                     ui.horizontal(|ui| {
-
-                        // 3. Vertical Volume Fader
                         let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
                                                 
                         if rotary_dial(ui, &mut strip_vol, 0.0..=2.0, None, Some(*accent_color)).changed() {
@@ -339,7 +331,6 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
                             None
                         );
 
-                        // Optional tooltip: Check if a tooltip message should be displayed on hover
                         let tooltip_text = if muted { "Unmute Microphone" } else { "Mute Microphone" };
                         response.clone().on_hover_text(tooltip_text);
 

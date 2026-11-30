@@ -1,6 +1,7 @@
+use audio_core::{EffectTypeSelection};
 use crate::ui::{horizontal_line, dummy_channel_strip_ui, 
     dummy_system_routing_frame, dummy_apps_routing_frame};
-use crate::theme::{app_theme};
+use crate::theme::app_theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HelpTab {
@@ -8,6 +9,7 @@ enum HelpTab {
     Routing,
     Configs,
     Settings,
+    Effects,
 }
 
 impl Default for HelpTab {
@@ -76,6 +78,7 @@ pub fn render_help_modal(
                         for (tab, label) in [
                             (HelpTab::GettingStarted, "Getting Started"),
                             (HelpTab::Routing, "Audio Routing"),
+                            (HelpTab::Effects, "Channel Effects"),
                             (HelpTab::Configs, "Saving / Loading Configs"),
                             (HelpTab::Settings, "Settings"),
                         ] {
@@ -192,6 +195,48 @@ pub fn render_help_modal(
                             \nNote: This will require admin privilleges.\n");
                             ui.label("• Dark / Light Mode: This only effects the theme on startup. This can be changed at any time via the main theme button.");
                             ui.label("• Accent Color: The main accent color used throughout the app");
+                        }
+                        HelpTab::Effects => {
+                            ui.strong("Audio Effects & Starting Values");
+                            ui.add_space(4.0);
+                            ui.label("Add effects to a channel rack in real time. Start with these values and adjust to taste.");
+                            ui.add_space(8.0);
+
+                            let mut effects = EffectTypeSelection::ALL;
+                            effects.sort_by_key(|e| e.name());
+
+                            for (idx, effect) in effects.iter().enumerate() {
+                                if idx > 0 {
+                                    ui.add_space(6.0);
+                                }
+
+                                egui::Frame::default()
+                                    .fill(theme.card_fill)
+                                    .rounding(6.0)
+                                    .stroke(egui::Stroke::new(1.0_f32, theme.row_selected_fill))
+                                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+
+                                        ui.horizontal(|ui| {
+                                            ui.strong(effect.name());
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(effect.best_values())
+                                                        .size(11.0)
+                                                        .color(accent),
+                                                );
+                                            });
+                                        });
+
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            egui::RichText::new(effect.summary())
+                                                .size(12.0)
+                                                .color(theme.text_muted),
+                                        );
+                                    });
+                            }
                         }
                     }
                 });

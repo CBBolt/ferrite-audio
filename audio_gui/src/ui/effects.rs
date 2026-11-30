@@ -45,10 +45,10 @@ pub fn effect_rack_ui(
     strip: &ChannelStrip,
     config: &mut EffectConfigState,
 ) {
-    egui::Frame::none() // or egui::Frame::group(ui.style()) for theme-aware styling
-        .rounding(8.0) // Adjust the corner radius as needed
-        .stroke(egui::Stroke::new(1.0_f32, *accent_color)) // Border color and width
-        .inner_margin(8.0) // Optional: padding inside the border
+    egui::Frame::none()
+        .rounding(8.0)
+        .stroke(egui::Stroke::new(2.0_f32, *accent_color))
+        .inner_margin(8.0)
         .show(ui, |ui| {
             ui.set_width(60.0);
             ui.set_height(120.0);
@@ -84,7 +84,6 @@ pub fn effect_rack_ui(
                                         let icon_path = get_effect_icon_path(effect.name());
 
                                         // 2. Create the image dynamically (using a match or hardcoded paths per branch if include_image! requires static literals)
-                                        // Note: Since egui::include_image! requires a static string literal, you can match directly:
                                         let effect_image = match icon_path {
                                             "../../assets/effects/gain.svg" => egui::Image::new(egui::include_image!("../../assets/effects/gain.svg")),
                                             "../../assets/effects/limiter.svg" => egui::Image::new(egui::include_image!("../../assets/effects/limiter.svg")),
@@ -104,10 +103,8 @@ pub fn effect_rack_ui(
                                         // 3. Render your reusable icon button in place of the text badge!
                                         let response = icon_button(ui, effect_image, egui::vec2(18.0, 18.0), 4.0, 1.0, Some(*accent_color));
 
-                                        // Optional: Add a helpful tooltip showing the effect name on hover
                                         let response = response.on_hover_text(effect.name());
 
-                                        // Notice `set_min_width(110.0)` so multi-slider popouts (like Delay) can expand
                                         let config = PopoutConfig {
                                             width: None,
                                             ..Default::default()
@@ -195,18 +192,18 @@ pub fn effect_rack_ui(
                         config_popout,
                         |popup_ui| {
                             let all_types = [
+                                EffectTypeSelection::Bitcrusher,
+                                EffectTypeSelection::Chorus,
+                                EffectTypeSelection::Delay,
+                                EffectTypeSelection::Distortion,
                                 EffectTypeSelection::Gain,
+                                EffectTypeSelection::HighPass,
                                 EffectTypeSelection::Limiter,
                                 EffectTypeSelection::LowPass,
-                                EffectTypeSelection::HighPass,
-                                EffectTypeSelection::Delay,
-                                EffectTypeSelection::Varispeed,
+                                EffectTypeSelection::NoiseGate,
                                 EffectTypeSelection::RingMod,
-                                EffectTypeSelection::Bitcrusher,
                                 EffectTypeSelection::Tremolo,
-                                EffectTypeSelection::Distortion,
-                                EffectTypeSelection::Chorus,
-                                EffectTypeSelection::NoiseGate
+                                EffectTypeSelection::Varispeed,
                             ];
 
                             egui::ScrollArea::vertical()
@@ -223,18 +220,18 @@ pub fn effect_rack_ui(
                                         // Explicit hover fill state (takes priority while hovered, falls back to selected or transparent)
                                         let (fill_color, text_color) = if is_hovered {
                                             (
-                                                egui::Color32::from_rgb(63, 63, 70), // Zinc 700 hover fill
+                                                egui::Color32::from_rgb(63, 63, 70),
                                                 egui::Color32::WHITE,
                                             )
                                         } else if is_selected {
                                             (
-                                                egui::Color32::from_rgb(39, 39, 42), // Zinc 800 selected fill
+                                                egui::Color32::from_rgb(39, 39, 42),
                                                 egui::Color32::from_rgb(244, 244, 245),
                                             )
                                         } else {
                                             (
                                                 egui::Color32::TRANSPARENT,
-                                                egui::Color32::from_rgb(161, 161, 170), // Zinc 400 default text
+                                                egui::Color32::from_rgb(161, 161, 170),
                                             )
                                         };
 

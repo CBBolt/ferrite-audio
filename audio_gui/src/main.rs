@@ -3,18 +3,16 @@ mod layout;
 mod theme;
 mod config;
 
-use std::path::{Path, PathBuf};
-use cpal::traits::{DeviceTrait, HostTrait};
 use eframe::egui;
+use cpal::traits::{DeviceTrait, HostTrait};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-use std::time::{Duration};
+use std::time::Duration;
 
 use audio_core::{AudioEngine, EffectConfigState, 
     save_config, load_config, config_file_path_for_name, EngineConfig, 
     DeviceOpTask
 };
-
 use ui::{channel_strip_ui, load_icon, ToastKind, ToastManager, horizontal_line};
 use layout::{render_top_bar, render_bottom_tray, render_settings_modal, 
     render_start_menu, render_config_modal, render_help_modal, StartMenuAction, 
@@ -30,6 +28,7 @@ pub struct ChannelStateData {
 }
 
 pub struct AudioApp {
+    //Engine settings
     pub engine: Option<Arc<Mutex<AudioEngine>>>,
     pub channel_num: usize,
     pub meter_levels: [(f32, f32); 7],
@@ -38,6 +37,7 @@ pub struct AudioApp {
     pub effect_configs: Vec<EffectConfigState>,
     pub channels: Vec<ChannelStateData>,
 
+    //Main app settings
     pub show_settings: bool,
     pub show_tray: bool,
     pub show_config: bool,
@@ -46,14 +46,17 @@ pub struct AudioApp {
     pub pending_delete: Option<PathBuf>,
     pub config_modal_prefill: Option<String>,
 
+    //UI / Config Settings
     pub ui_settings: UiSettings,
     pub applied_initial_theme: bool,
     pub draft_light_mode: Option<bool>,
     pub draft_accent_color: Option<[u8; 3]>,
     pub draft_manage_virtual_devices: Option<bool>,
 
+    //Checking driver setup
     pub driver_setup: VirtualDriverSetup,
     pub checked_virtual_drivers: bool,
+
     pub toasts: ToastManager,
     
     // Hardware device caching & selections
@@ -63,6 +66,7 @@ pub struct AudioApp {
     pub selected_monitor: String,
     pub error_message: Option<String>,
 
+    //Catch closing items
     pub close_op_task: DeviceOpTask,
     pub closing_cleanup_done: bool,
     pub closing_in_progress: bool,
@@ -71,7 +75,7 @@ pub struct AudioApp {
 
 impl AudioApp {
     pub fn new() -> Self {
-        let num_channels = 7; // Matching your 5-element meter_levels and effect_configs
+        let num_channels = 7;
         let channels: Vec<ChannelStateData> = (0..num_channels).map(|i| {
             let default_name = if i == 0 { "Microphone".to_string() } else { format!("Aux {}", i) };
             ChannelStateData {
@@ -106,6 +110,7 @@ impl AudioApp {
 
             driver_setup: VirtualDriverSetup::default(),
             checked_virtual_drivers: false,
+
             toasts: ToastManager::new(),
 
             input_devices: Vec::new(),
@@ -335,7 +340,6 @@ impl eframe::App for AudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui_extras::install_image_loaders(ctx);
 
-        // Keep 60 FPS repaint running for the meters
         ctx.request_repaint();
 
         if !self.applied_initial_theme {
@@ -359,12 +363,15 @@ impl eframe::App for AudioApp {
             }
         }
 
-        let input_devices = self.output_devices.clone();
+        //Output devices for channels to use
+        let output_devices = self.output_devices.clone();
         
         let [r, g, b] = self.ui_settings.accent_color;
         let accent = egui::Color32::from_rgb(r, g, b);
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            
+            //Closing UI
             if self.close_op_task.is_running() {
                 let screen_rect = ctx.screen_rect();
 
@@ -407,6 +414,7 @@ impl eframe::App for AudioApp {
                 ctx.request_repaint();
             }
 
+            //Main Top Bar
             let mut open_settings = self.show_settings;
             let mut open_help = self.show_help;
 
@@ -461,10 +469,9 @@ impl eframe::App for AudioApp {
                         if let Ok(mut eng) = engine_arc.lock() {
                             ui.add_space(5.0);
 
-                            // We collect actions for aux channels to execute after the loop
+                            // Collect actions for aux channels to execute after the loop
                             let mut aux_actions: Vec<(usize, Option<String>, bool, bool, bool)> = Vec::new();
 
-                            // Loop through the aux slots (skipping index 0, which is the main mic)
                             for i in 0..eng.channels.len() {
                                 while self.effect_configs.len() <= i {
                                     self.effect_configs.push(EffectConfigState::default());
@@ -475,6 +482,20 @@ impl eframe::App for AudioApp {
                                 let mut aux_start: Option<String> = None;
                                 let mut aux_disable = false;
                                 let mut aux_enable = false;
+
+                                // Filter and sort output devices
+                                let mut filtered_sorted_devices: Vec<String> = output_devices
+                                    .iter()
+                                    .filter(|dev| !dev.trim_start().to_lowercase().starts_with("cable"))
+                                    .cloned()
+                                    .collect();
+
+                                filtered_sorted_devices.sort_by(|a, b| {
+                                    a.trim()
+                                        .to_lowercase()
+                                        .cmp(&b.trim().to_lowercase())
+                                        .then_with(|| a.cmp(b))
+                                });
 
                                 ui.horizontal_centered(|ui| {
                                     let aux_channel_ref = &eng.channels[i];
@@ -488,13 +509,7 @@ impl eframe::App for AudioApp {
                                         aux_channel_ref,
                                         &mut self.meter_levels[i],
                                         i != 0,
-                                        Some(
-                                            input_devices
-                                                .iter()
-                                                .filter(|dev| !dev.trim_start().to_lowercase().starts_with("cable"))
-                                                .cloned()
-                                                .collect::<Vec<_>>(),
-                                        ),
+                                        Some(filtered_sorted_devices),
                                         || {
                                             aux_stop = true;
                                         },
@@ -530,6 +545,9 @@ impl eframe::App for AudioApp {
                     });
                 });
             } else {
+
+                // Check VoiceMeeter devices to make sure they are active
+                // If not, prompt user to enable them or download them
                 if !self.checked_virtual_drivers {
                     if let Some(outcome) = self.driver_setup.update_and_ui(
                         ctx, 
@@ -544,6 +562,8 @@ impl eframe::App for AudioApp {
                         }
                     }
                 } else {
+
+                    // Show main start menu
                     let mut open_help = self.show_help;
 
                     if let Some(action) = render_start_menu(

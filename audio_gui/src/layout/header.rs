@@ -1,5 +1,5 @@
 use crate::theme::{app_theme, is_dark, set_app_theme, ThemeMode};
-use crate::ui::{icon_button, icon_toggle_button, vertical_line};
+use crate::ui::{icon_button, icon_toggle_button, vertical_line, mic_cable_notice_frame};
 use audio_core::open_win11_volume_mixer;
 
 pub fn render_top_bar(
@@ -132,6 +132,9 @@ pub fn render_top_bar(
                             update_config();
                         }
                     }
+
+                    ui.add_space(10.0);
+                    mic_cable_notice_frame(ui, accent);
                 });
             }
         });

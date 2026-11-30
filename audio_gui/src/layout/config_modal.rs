@@ -1,6 +1,6 @@
-use audio_core::{sanitize_config_name};
+use audio_core::sanitize_config_name;
 
-use crate::ui::{icon_button};
+use crate::ui::icon_button;
 
 pub fn render_config_modal(
     ctx: &egui::Context,

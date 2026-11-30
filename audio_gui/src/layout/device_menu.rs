@@ -148,7 +148,7 @@ impl VirtualDriverSetup {
                     accent,
                     "Virtual Audio Warning",
                     "Virtual Audio Cable Not Detected",
-                    "The master routing output ('CABLE Input') requires VB-Cable or Voicemeeter to function properly.\n\nDo you still want to attempt starting the engine anyway?",
+                    "The master routing output ('CABLE Input') requires VB-Cable and Voicemeeter to function properly.\n\nDo you still want to attempt starting the engine anyway?",
                     Some("https://vb-audio.com/Cable/"),
                     Some("Open VB-Cable Download Page"),
                     "Start Anyway",

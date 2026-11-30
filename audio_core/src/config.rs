@@ -1,9 +1,10 @@
-use crate::effects::EffectConfig;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+use crate::effects::EffectConfig;
 
 pub const MIN_AUX_CHANNELS: usize = 0;
 pub const MAX_AUX_CHANNELS: usize = 6;
