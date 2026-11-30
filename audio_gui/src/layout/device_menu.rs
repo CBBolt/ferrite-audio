@@ -52,11 +52,9 @@ impl VirtualDriverSetup {
         }
 
         if self.stage == SetupStage::InitialCheck {
-            println!("Checking for virtual audio drivers (VB-Cable / Voicemeeter)...");
             self.drivers_ok = verify_virtual_drivers();
 
             if self.drivers_ok {
-                println!("✅ Virtual audio drivers are active and ready.");
                 toasts.push(
                     ctx,
                     ToastKind::Success,
@@ -67,7 +65,6 @@ impl VirtualDriverSetup {
                 return Some(DriverSetupOutcome::ReadyToProceed);
             }
 
-            println!("⚠️ Virtual audio devices appear to be hidden or disabled.");
             toasts.push(
                 ctx,
                 ToastKind::Warning,
@@ -96,7 +93,6 @@ impl VirtualDriverSetup {
 
                 if let Some(res) = self.op_task.poll() {
                     if let Err(e) = res {
-                        eprintln!("❌ Failed to enable devices: {}", e);
                         toasts.push(
                             ctx,
                             ToastKind::Error,
@@ -107,7 +103,6 @@ impl VirtualDriverSetup {
 
                     self.drivers_ok = verify_virtual_drivers();
                     if self.drivers_ok {
-                        println!("✅ Virtual audio drivers are active and ready.");
                         toasts.push(
                             ctx,
                             ToastKind::Success,
@@ -163,7 +158,6 @@ impl VirtualDriverSetup {
                         self.stage = SetupStage::Done(DriverSetupOutcome::ReadyToProceed);
                         return Some(DriverSetupOutcome::ReadyToProceed);
                     } else {
-                        println!("Exiting setup. Please install VB-Cable and try again.");
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         self.stage = SetupStage::Done(DriverSetupOutcome::ExitRequested);
                         return Some(DriverSetupOutcome::ExitRequested);
@@ -196,7 +190,7 @@ fn render_status_frame(
         .show(ui, |ui| {
             ui.set_max_width(480.0);
             ui.horizontal(|ui| {
-                ui.spinner();
+                ui.add(egui::Spinner::new().color(accent));
                 ui.add_space(8.0);
                 ui.strong(heading);
             });

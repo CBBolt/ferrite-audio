@@ -93,7 +93,7 @@ pub fn render_start_menu(
                                         );
                                     });
 
-                                vertical_line(ui, theme.text_primary, 1.0, None, 4.0);
+                                    vertical_line(ui, theme.text_primary, 2.0, None, 4.0);
 
                                     ui.horizontal(|ui| {
                                         let speaker_image = egui::Image::new(egui::include_image!("../../assets/speaker.svg"));

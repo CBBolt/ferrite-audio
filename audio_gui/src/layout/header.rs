@@ -112,7 +112,7 @@ pub fn render_top_bar(
                     }
 
                     let config_icon =
-                        egui::Image::new(egui::include_image!("../../assets/config.svg"));
+                        egui::Image::new(egui::include_image!("../../assets/save-new.svg"));
                     let config_resp =
                         icon_button(ui, config_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
                     config_resp.clone().on_hover_text("Save Config As...");
@@ -123,7 +123,7 @@ pub fn render_top_bar(
 
                     if has_active_config {
                         let update_icon =
-                            egui::Image::new(egui::include_image!("../../assets/config.svg"));
+                            egui::Image::new(egui::include_image!("../../assets/save.svg"));
                         let update_resp =
                             icon_button(ui, update_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
                         update_resp.clone().on_hover_text("Update Active Config");

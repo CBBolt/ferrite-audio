@@ -1,10 +1,11 @@
 use audio_core::{ChannelSlot, EffectConfigState};
 
 use crate::theme::{app_theme};
-use crate::ui::elements::{rotary_dial, audio_meter};
-use crate::ui::{PopoutConfig, render_popout, horizontal_line, vertical_line, icon_button, icon_toggle_button, effect_rack_ui};
+use crate::ui::{PopoutConfig, render_popout, 
+    horizontal_line, vertical_line, icon_button, icon_toggle_button, 
+    effect_rack_ui, rotary_dial, audio_meter};
 
-fn render_color_picker_popup(
+pub fn render_color_picker_popup(
     ui: &mut egui::Ui,
     index: usize,
     accent_color: &mut egui::Color32,

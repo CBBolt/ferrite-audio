@@ -388,7 +388,7 @@ impl eframe::App for AudioApp {
                         ui.set_min_size(egui::vec2(320.0, 110.0));
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            ui.add(egui::Spinner::new().color(accent));
                             ui.add_space(8.0);
                             ui.strong("Disabling virtual audio devices...");
                         });
@@ -451,7 +451,7 @@ impl eframe::App for AudioApp {
                 self.stop_engine();
             }
 
-            horizontal_line(ui, accent, 1.0, None, 4.0);
+            horizontal_line(ui, accent, 2.0, None, 4.0);
             ui.add_space(10.0);
 
             // --- MAIN MIXER VIEW ---
@@ -719,53 +719,6 @@ impl eframe::App for AudioApp {
 
             self.toasts.draw(ctx);
         });
-
-        // 2. Render closing modal for a brief moment before disabling devices and closing
-        // if let Some(started_at) = self.closing_started_at {
-        //     let screen_rect = ctx.screen_rect();
-
-        //     egui::Area::new(egui::Id::new("closing_backdrop"))
-        //         .order(egui::Order::Foreground)
-        //         .fixed_pos(screen_rect.min)
-        //         .show(ctx, |ui| {
-        //             let (_, rect) = ui.allocate_space(screen_rect.size());
-        //             let _ = ui.interact(rect, ui.id().with("block"), egui::Sense::click());
-        //             ui.painter()
-        //                 .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(170));
-        //         });
-
-        //     egui::Window::new("Closing Application")
-        //         .order(egui::Order::Foreground)
-        //         .collapsible(false)
-        //         .resizable(false)
-        //         .pivot(egui::Align2::CENTER_CENTER)
-        //         .default_pos(screen_rect.center())
-        //         .show(ctx, |ui| {
-        //             ui.set_min_size(egui::vec2(320.0, 110.0));
-        //             ui.add_space(6.0);
-        //             ui.horizontal(|ui| {
-        //                 ui.spinner();
-        //                 ui.add_space(8.0);
-        //                 ui.strong("Disabling virtual audio devices...");
-        //             });
-        //             ui.add_space(8.0);
-        //             ui.label("Cleaning up audio endpoints before exit.");
-        //         });
-
-        //     if started_at.elapsed() >= CLOSE_INDICATOR_DELAY {
-        //         println!("Disabling virtual audio devices on close...");
-        //         self.stop_engine();
-        //         if let Err(e) = set_voicemeeter_devices_enabled(false) {
-        //             eprintln!("❌ Failed to disable virtual devices on close: {}", e);
-        //         }
-
-        //         self.closing_started_at = None;
-        //         self.closing_cleanup_done = true;
-        //         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        //     }
-
-        //     ctx.request_repaint();
-        // }
     }
 }
 

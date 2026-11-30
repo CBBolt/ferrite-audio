@@ -117,7 +117,7 @@ where
                 );
             }
 
-            horizontal_line(ui, accent, 1.0, None, 4.0);
+            horizontal_line(ui, accent, 2.0, None, 4.0);
 
             ui.add_space(4.0);
 

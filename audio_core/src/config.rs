@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-pub const MIN_AUX_CHANNELS: usize = 1;
+pub const MIN_AUX_CHANNELS: usize = 0;
 pub const MAX_AUX_CHANNELS: usize = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

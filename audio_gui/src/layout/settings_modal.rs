@@ -1,4 +1,4 @@
-use crate::ui::{horizontal_line, icon_button};
+use crate::ui::{horizontal_line, icon_button, icon_toggle_button};
 
 pub fn render_settings_modal(
     ctx: &egui::Context,
@@ -7,7 +7,7 @@ pub fn render_settings_modal(
     selected_input: &mut String,
     output_devices: &[String],
     selected_monitor: &mut String,
-    light_mode: &mut bool,
+    mut light_mode: &mut bool,
     accent_color: &mut [u8; 3],
     manage_virtual_devices_on_lifecycle: &mut bool,
 ) -> bool {
@@ -91,12 +91,34 @@ pub fn render_settings_modal(
             );
 
             ui.add_space(15.0);
-            horizontal_line(ui, accent, 1.0, None, 4.0);
+            horizontal_line(ui, accent, 2.0, None, 4.0);
             ui.add_space(10.0);
 
             ui.label("Appearance:");
             ui.horizontal(|ui| {
-                ui.checkbox(light_mode, "Light Mode");
+                let dark = egui::Image::new(egui::include_image!("../../assets/moon.svg"));
+                let light = Some(egui::Image::new(egui::include_image!("../../assets/sun.svg")));
+
+                let response = icon_toggle_button(
+                    ui,
+                    &mut light_mode,
+                    dark,
+                    light,
+                    egui::vec2(24.0, 24.0),
+                    6.0,
+                    2.0,
+                    None,
+                    None,
+                    None,
+                );
+
+                let tooltip_text = if *light_mode {
+                    "Light Mode On Start"
+                } else {
+                    "Dark Mode On Start"
+                };
+                response.clone().on_hover_text(tooltip_text);
+
                 ui.add_space(16.0);
                 ui.label("Accent Color:");
                 ui.color_edit_button_srgb(accent_color);
