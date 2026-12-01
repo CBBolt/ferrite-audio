@@ -1,140 +1,220 @@
-
 mod utils;
 
-use utils::{prompt_user};
 use audio_core::{
-    AudioEngine, GainEffect, LimiterEffect, LowPassFilter, HighPassFilter,
-    DcOffsetRemover, DelayEffect, VarispeedEffect, RingModulator, DistortionEffect,
-    BitcrusherEffect, TremoloEffect, set_voicemeeter_devices_enabled, verify_virtual_drivers
+    load_config, save_config, list_saved_configs, set_voicemeeter_devices_enabled,
+    verify_virtual_drivers, AudioEngine, BitcrusherEffect, ChorusEffect, DelayEffect,
+    DistortionEffect, GainEffect, HighPassFilter, LimiterEffect, LowPassFilter,
+    NoiseGateEffect, RingModulator, TremoloEffect, VarispeedEffect, 
+    MIN_AUX_CHANNELS, MAX_AUX_CHANNELS,
 };
-
 use std::io::{self, Write};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use utils::{is_non_virtual_device, 
+    select_device_interactive, select_aux_channel_count,
+    DeviceDirection};
 
-/*
-TODO:
-Another command to explain windows routing? (optional)
-Revist to update CLI for:
- - Updating effects
+// Lightweight ANSI color helpers for readable terminal output
+const RESET: &str = "\x1b[0m";
+const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+const CYAN: &str = "\x1b[36m";
+const GREEN: &str = "\x1b[32m";
+const YELLOW: &str = "\x1b[33m";
+const RED: &str = "\x1b[31m";
 
-Cleanup CLI / add channel visualization?
-*/
+fn meter_bar(peak: f32, width: usize) -> String {
+    let clamped = peak.clamp(0.0, 1.0);
+    let filled = ((clamped * width as f32).round() as usize).min(width);
+    let color = if clamped > 0.85 {
+        RED
+    } else if clamped > 0.6 {
+        YELLOW
+    } else {
+        GREEN
+    };
+    let bar = "█".repeat(filled);
+    let empty = "░".repeat(width.saturating_sub(filled));
+    format!("{color}[{bar}{empty}]{RESET} {clamped:>4.2}")
+}
+
+fn sample_slot_peak(slot: &audio_core::ChannelSlot) -> f32 {
+    let mut peak = 0.0_f32;
+    if let Ok(mut guard) = slot.viz_consumer.try_lock() {
+        if let Some(ref mut cons) = *guard {
+            while let Some(s) = cons.pop() {
+                if s.is_finite() {
+                    peak = peak.max(s.abs());
+                }
+            }
+        }
+    }
+    peak
+}
+
+fn run_live_meters(engine: &AudioEngine, interval_ms: u64) -> io::Result<()> {
+    let channel_count = engine.channels.len();
+    if channel_count == 0 {
+        return Ok(());
+    }
+
+    let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_reader = Arc::clone(&stop_flag);
+
+    // Wait for Enter on a background thread so the meter loop can refresh smoothly
+    thread::spawn(move || {
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+        stop_reader.store(true, Ordering::Relaxed);
+    });
+
+    println!("\n{BOLD}--- Live Meters (press Enter to stop) ---{RESET}");
+    let mut first_frame = true;
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        if !first_frame {
+            // Move cursor up to overwrite the previous meter block
+            print!("\x1b[{}A", channel_count);
+        }
+        first_frame = false;
+
+        for (i, slot) in engine.channels.iter().enumerate() {
+            let label = slot
+                .strip
+                .name
+                .lock()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|_| format!("Slot {i}"));
+            let peak = sample_slot_peak(slot);
+            // \r + clear line avoids leftover characters if widths vary
+            println!("\r\x1b[2K  [{i}] {label:<22} {}", meter_bar(peak, 24));
+        }
+        io::stdout().flush()?;
+        thread::sleep(Duration::from_millis(interval_ms));
+    }
+
+    println!();
+    Ok(())
+}
 
 fn print_help() {
-    println!("\n=== Available Commands ===");
-    println!("  help                              - Show this help menu");
-    println!("  list                              - Show status of all channel slots & volumes");
-    println!("  mic <device name>                 - Change/start Main Microphone (Slot 0)");
-    println!("  monitor-dev <device name>         - Switch monitor playback device (Headphones/Speakers)");
-    println!("  start <slot 1-4> <device name>    - Start/swap an auxiliary channel");
-    println!("  stop <slot 1-4>                   - Stop an auxiliary channel");
-    println!("  vol <slot 0-4> <0.0 - 2.0>        - Set volume for a channel strip");
-    println!("  mute <slot 0-4> <true/false>      - Mute or unmute a channel strip");
-    println!("  master <0.0 - 2.0>                - Set master output volume (CABLE Input)");
-    println!("  monitor <0.0 - 2.0>               - Set monitor output volume");
-    println!("  ----------------- Effects Commands -----------------");
-    println!("  fx <slot 0-4> list                - List active effects in a slot");
-    println!("  fx <slot 0-4> clear               - Remove all effects from a channel");
-    println!("  fx <slot 0-4> remove <fx_idx>     - Remove a specific effect by its index");
-    println!("  fx <slot 0-4> add gain <val>      - Add gain (0.0 - 4.0)");
-    println!("  fx <slot 0-4> add limiter <val>   - Add limiter threshold (0.1 - 1.0)");
-    println!("  fx <slot 0-4> add lowpass <val>   - Add low-pass filter (0.01 - 1.0)");
-    println!("  fx <slot 0-4> add highpass <val>  - Add high-pass filter (0.0 - 0.99)");
-    println!("  fx <slot 0-4> add dc              - Add DC offset remover");
-    println!("  fx <slot 0-4> add delay <ms> <fb> <mix> - Add delay (ms, feedback 0-0.95, mix 0-1)");
-    println!("  fx <slot 0-4> add varispeed <ms> - Vary speed of slot (0.5 - 2.0)");
-    println!("  fx <slot 0-4> add ringmod <freq>  - Add ring modulator (robot voice, e.g. 30-100Hz)");
-    println!("  fx <slot 0-4> add bitcrusher <bits> <downsample> - Add bitcrusher (bits 2-24, downsample 1+)");
-    println!("  fx <slot 0-4> add tremolo <rate> <depth> - Add tremolo (rate Hz, depth 0.0-1.0)");
-    println!("  fx <slot 0-4> add distortion <drive> - Add distortion / overdrive (1.0 - 20.0)");
-    println!("  ----------------------------------------------------");
-    println!("  exit / quit                       - Shutdown app cleanly\n");
+    println!("\n{CYAN}{BOLD}=== Audio Engine CLI Commands ==={RESET}");
+    println!("  {BOLD}help{RESET}                                    Show this menu");
+    println!("  {BOLD}list{RESET}                                    Show channel slots, routing, and levels");
+    println!("  {BOLD}meters{RESET}                                  Sample recent peak meters across slots");
+    println!("  {BOLD}mic <device>{RESET}                            Switch/start Main Mic (Slot 0)");
+    println!("  {BOLD}monitor-dev <device>{RESET}                    Switch monitor output device");
+    println!("  {BOLD}start <slot> <device>{RESET}                   Start/swap an auxiliary channel");
+    println!("  {BOLD}stop <slot> [disable:true/false]{RESET}        Stop a channel slot");
+    println!("  {BOLD}vol <slot> <0.0-2.0>{RESET}                    Set channel volume");
+    println!("  {BOLD}mute <slot> <true/false>{RESET}                Mute or unmute channel");
+    println!("  {BOLD}enable <slot> <true/false>{RESET}              Enable or disable channel processing");
+    println!("  {BOLD}route <slot> <master|monitor> <bool>{RESET}    Toggle master or monitor send");
+    println!("  {BOLD}master <0.0-2.0>{RESET}                        Set master output volume");
+    println!("  {BOLD}monitor <0.0-2.0>{RESET}                       Set monitor output volume");
+    println!("{DIM}  --- Effects ---{RESET}");
+    println!("  {BOLD}fx <slot> list{RESET}                          List active effects in slot");
+    println!("  {BOLD}fx <slot> clear{RESET}                         Clear all effects in slot");
+    println!("  {BOLD}fx <slot> remove <idx>{RESET}                  Remove effect at index");
+    println!("  {BOLD}fx <slot> add gain <val>{RESET}                Gain (0.0 - 4.0)");
+    println!("  {BOLD}fx <slot> add limiter <thresh>{RESET}          Limiter (0.05 - 1.0)");
+    println!("  {BOLD}fx <slot> add gate <thresh> <rel_ms>{RESET}    Noise gate (thresh 0-0.5, release ms)");
+    println!("  {BOLD}fx <slot> add lowpass <cutoff>{RESET}          Low-pass (0.01 - 1.0)");
+    println!("  {BOLD}fx <slot> add highpass <cutoff>{RESET}         High-pass (0.0 - 0.99)");
+    println!("  {BOLD}fx <slot> add delay <ms> <fb> <mix>{RESET}     Delay (ms, fb 0-0.95, mix 0-1)");
+    println!("  {BOLD}fx <slot> add chorus <rate> <depth> <mix>{RESET} Chorus (Hz, depth ms, mix 0-1)");
+    println!("  {BOLD}fx <slot> add varispeed <speed>{RESET}         Varispeed (0.8 - 1.25)");
+    println!("  {BOLD}fx <slot> add ringmod <freq>{RESET}            Ring mod (Hz)");
+    println!("  {BOLD}fx <slot> add bitcrusher <bits> <ds>{RESET}    Bitcrusher (bits 2-24, downsample 1+)");
+    println!("  {BOLD}fx <slot> add tremolo <rate> <depth>{RESET}    Tremolo (Hz, depth 0.0-1.0)");
+    println!("  {BOLD}fx <slot> add distortion <drive>{RESET}        Distortion (1.0 - 50.0)");
+    println!("{DIM}  --- Presets ---{RESET}");
+    println!("  {BOLD}presets{RESET}                                 List saved JSON configs");
+    println!("  {BOLD}save <name>{RESET}                             Save current engine state to config");
+    println!("  {BOLD}load <name>{RESET}                             Load a saved config into the engine");
+    println!("  {BOLD}exit / quit{RESET}                             Stop engine and exit\n");
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("=== Voicemeeter & Audio Engine Controller ===");
+    println!("{CYAN}{BOLD}=== Audio Engine Controller (CLI) ==={RESET}");
 
-   // 1. Pre-flight Check & Smart UAC Enable for Virtual Audio Drivers
-    println!("Checking for virtual audio drivers (VB-Cable / Voicemeeter)...");
+    println!("Checking virtual audio drivers (VB-Cable / Voicemeeter)...");
     let mut drivers_found = verify_virtual_drivers();
 
     if !drivers_found {
-        println!("⚠️ Virtual audio devices appear to be hidden or disabled.");
-        print!("   Would you like to request administrator access to enable them? (y/n): ");
+        println!("{YELLOW}⚠️ Virtual audio devices appear hidden or disabled.{RESET}");
+        print!("Enable them now (UAC prompt may appear)? (y/n): ");
         io::stdout().flush()?;
-        
+
         let mut choice = String::new();
         io::stdin().read_line(&mut choice)?;
         if choice.trim().eq_ignore_ascii_case("y") {
-            println!("Enabling virtual audio devices (UAC prompt incoming)...");
             if let Err(e) = set_voicemeeter_devices_enabled(true) {
-                eprintln!("❌ Failed to enable devices: {}", e);
+                eprintln!("{RED}❌ Failed to enable virtual devices: {e}{RESET}");
             } else {
-                // Give Windows a buffer to register them after enabling
-                println!("Waiting for Windows to register audio endpoints...");
+                println!("Waiting for Windows audio endpoints...");
                 thread::sleep(Duration::from_secs(4));
             }
-            // Re-verify if they successfully popped up after enabling
             drivers_found = verify_virtual_drivers();
         }
     }
 
-    // Final check: If they are still missing after UAC (or user declined), warn and prompt to abort
     if !drivers_found {
-        println!("\n⚠️  WARNING: Virtual Audio Cable (VB-Cable) or Voicemeeter not detected!");
-        println!("   The master routing output ('CABLE Input') requires VB-Cable to function properly.");
-        println!("   You can download it free from: https://vb-audio.com/Cable/");
-        print!("   Do you still want to attempt starting the engine anyway? (y/n): ");
+        println!("\n{YELLOW}⚠️ VB-Cable / Voicemeeter not detected ('CABLE Input' may be unavailable).{RESET}");
+        print!("Continue starting the engine anyway? (y/n): ");
         io::stdout().flush()?;
-        
+
         let mut choice = String::new();
         io::stdin().read_line(&mut choice)?;
         if !choice.trim().eq_ignore_ascii_case("y") {
-            println!("Exiting setup. Please install VB-Cable and try again.");
+            println!("Exiting.");
             return Ok(());
         }
     } else {
-        println!("✅ Virtual audio drivers are active and ready.");
+        println!("{GREEN}✅ Virtual audio drivers ready.{RESET}");
     }
 
-    // 3. Interactive Device Selection Wizard
-    println!("\n--- Audio Device Configuration ---");
-    let mic_name = prompt_user("Enter your Microphone device name (or part of it)", "Microphone")?;
-    let monitor_name = prompt_user("Enter your Monitor/Headphones device name", "Headphones")?;
-    let master_output = "CABLE Input"; // Fixed target for the virtual routing cable
+    println!("\n{BOLD}--- Audio Device Setup ---{RESET}");
+    let mic_name = select_device_interactive(
+        "Select Microphone input device",
+        DeviceDirection::Input,
+        false,
+        "Microphone",
+        Some(is_non_virtual_device)
+    )?;
+    let monitor_name = select_device_interactive(
+        "Select Monitor / Headphones output device",
+        DeviceDirection::Output,
+        false,
+        "Headphones",
+        Some(is_non_virtual_device),
+    )?;
+    let aux_channels = select_aux_channel_count(MIN_AUX_CHANNELS.min(0))?;
+    let master_output = "CABLE Input";
 
-    // 4. Start the Core Audio Engine with error trapping
-    println!("\nStarting multi-channel audio engine...");
-    let mut engine = match AudioEngine::start(&mic_name, master_output, &monitor_name) {
+    let mut engine = match AudioEngine::start(&mic_name, master_output, &monitor_name, aux_channels) {
         Ok(eng) => {
-            println!("🚀 Audio Engine successfully started!");
+            println!("{GREEN}🚀 Audio engine active.{RESET}");
             eng
         }
         Err(e) => {
-            eprintln!("\n❌ CRITICAL ERROR: Failed to start audio engine!");
-            eprintln!("   Reason: {}", e);
-            eprintln!("   Please check your device names using 'list' or ensure devices are plugged in.");
-            
-            // Attempt to cleanup virtual devices before exiting
-            let _ = set_voicemeeter_devices_enabled(false);
+            eprintln!("{RED}❌ Failed to start audio engine: {e}{RESET}");
             return Err(e.into());
         }
     };
 
     print_help();
 
-    // 3. Interactive command loop
     let stdin = io::stdin();
     loop {
-        print!("audio-app> ");
+        print!("{CYAN}{BOLD}audio-cli>{RESET} ");
         io::stdout().flush()?;
-        
+
         let mut input = String::new();
         stdin.read_line(&mut input)?;
         let line = input.trim();
-
         if line.is_empty() {
             continue;
         }
@@ -143,291 +223,467 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let cmd = parts[0].to_lowercase();
 
         match cmd.as_str() {
-            "exit" | "quit" => {
-                break;
-            }
-            "help" => {
-                print_help();
-            }
+            "exit" | "quit" => break,
+            "help" => print_help(),
+
             "list" => {
-                println!("\n--- Channel Slot Status ---");
+                println!("\n{BOLD}--- Channel Slots ---{RESET}");
                 for (i, slot) in engine.channels.iter().enumerate() {
-                    let name = if i == 0 { "Main Mic (Slot 0)" } else { &format!("Aux Channel {}", i) };
-                    let enabled = slot.strip.is_enabled();
-                    let vol = slot.strip.volume.load(Ordering::Relaxed);
-                    let muted = slot.strip.muted.load(Ordering::Relaxed);
-                    let has_stream = slot.stream.is_some();
-                    println!("  [{}] {} | Active: {} | Enabled: {} | Vol: {:.2} | Muted: {}", 
-                        i, name, has_stream, enabled, vol, muted);
-                }
-                let m_vol = engine.master_volume.load(Ordering::Relaxed);
-                let mon_vol = engine.monitor_volume.load(Ordering::Relaxed);
-                println!("  Master Volume:  {:.2}", m_vol);
-                println!("  Monitor Volume: {:.2}\n", mon_vol);
-            }
-            "mic" => {
-                if parts.len() < 2 {
-                    println!("Usage: mic <device_name>");
-                    continue;
-                }
-                let mic_name = parts[1..].join(" ");
-                match engine.start_channel(0, &mic_name) {
-                    Ok(_) => println!("Successfully switched main microphone to '{}'", mic_name),
-                    Err(e) => eprintln!("Failed to switch microphone: {}", e),
-                }
-            }
-            "monitor-dev" => {
-                if parts.len() < 2 {
-                    println!("Usage: monitor-dev <device_name>");
-                    continue;
-                }
-                let dev_name = parts[1..].join(" ");
-                match engine.switch_monitor_device(&dev_name) {
-                    Ok(_) => println!("Successfully switched monitor output to '{}'", dev_name),
-                    Err(e) => eprintln!("Failed to switch monitor device: {}", e),
-                }
-            }
-            "start" => {
-                if parts.len() < 3 {
-                    println!("Usage: start <slot_index 1-4> <device_name>");
-                    continue;
-                }
-                match parts[1].parse::<usize>() {
-                    Ok(slot_idx) => {
-                        let device_name = parts[2..].join(" ");
-                        match engine.start_channel(slot_idx, &device_name) {
-                            Ok(_) => println!("Successfully started auxiliary slot {} with '{}'", slot_idx, device_name),
-                            Err(e) => eprintln!("Failed to start channel: {}", e),
-                        }
-                    }
-                    Err(_) => println!("Invalid slot index. Use 1, 2, 3, or 4."),
-                }
-            }
-            "stop" => {
-                if parts.len() < 2 {
-                    println!("Usage: stop <slot_index 1-4>");
-                    continue;
-                }
-                match parts[1].parse::<usize>() {
-                    Ok(slot_idx) => {
-                        match engine.stop_channel(slot_idx) {
-                            Ok(_) => println!("Successfully stopped slot {}", slot_idx),
-                            Err(e) => eprintln!("Failed to stop channel: {}", e),
-                        }
-                    }
-                    Err(_) => println!("Invalid slot index."),
-                }
-            }
-            "vol" => {
-                if parts.len() < 3 {
-                    println!("Usage: vol <slot_index 0-4> <value>");
-                    continue;
-                }
-                let slot_idx = match parts[1].parse::<usize>() {
-                    Ok(i) => i,
-                    Err(_) => { println!("Invalid slot index."); continue; }
-                };
-                let val = match parts[2].parse::<f32>() {
-                    Ok(v) => v,
-                    Err(_) => { println!("Invalid volume value."); continue; }
-                };
-
-                if slot_idx < engine.channels.len() {
-                    engine.channels[slot_idx].strip.set_volume(val);
-                    println!("Set Slot [{}] volume to {:.2}", slot_idx, val);
-                } else {
-                    println!("Slot index out of range (0 to 4).");
-                }
-            }
-            "mute" => {
-                if parts.len() < 3 {
-                    println!("Usage: mute <slot_index 0-4> <true/false>");
-                    continue;
-                }
-                let slot_idx = match parts[1].parse::<usize>() {
-                    Ok(i) => i,
-                    Err(_) => { println!("Invalid slot index."); continue; }
-                };
-                let mute_val = match parts[2].parse::<bool>() {
-                    Ok(b) => b,
-                    Err(_) => { println!("Use true or false."); continue; }
-                };
-
-                if slot_idx < engine.channels.len() {
-                    engine.channels[slot_idx].strip.set_muted(mute_val);
-                    println!("Set Slot [{}] muted to {}", slot_idx, mute_val);
-                } else {
-                    println!("Slot index out of range.");
-                }
-            }
-            "master" => {
-                if parts.len() < 2 {
-                    println!("Usage: master <value>");
-                    continue;
-                }
-                match parts[1].parse::<f32>() {
-                    Ok(val) => {
-                        engine.master_volume.store(val.clamp(0.0, 2.0), Ordering::Relaxed);
-                        println!("Master volume set to {:.2}", val);
-                    }
-                    Err(_) => println!("Invalid volume number."),
-                }
-            }
-            "monitor" => {
-                if parts.len() < 2 {
-                    println!("Usage: monitor <value>");
-                    continue;
-                }
-                match parts[1].parse::<f32>() {
-                    Ok(val) => {
-                        engine.monitor_volume.store(val.clamp(0.0, 2.0), Ordering::Relaxed);
-                        println!("Monitor volume set to {:.2}", val);
-                    }
-                    Err(_) => println!("Invalid volume number."),
-                }
-            }
-            "fx" => {
-                // Syntax: fx <slot_idx> <list | clear | remove | add> [params...]
-                if parts.len() < 3 {
-                    println!("Usage: fx <slot 0-4> <list|clear|remove|add> [params]");
-                    continue;
-                }
-
-                let slot_idx = match parts[1].parse::<usize>() {
-                    Ok(i) => i,
-                    Err(_) => { println!("Invalid slot index (0-4)."); continue; }
-                };
-
-                if slot_idx >= engine.channels.len() {
-                    println!("Slot index out of range.");
-                    continue;
-                }
-
-                let action = parts[2].to_lowercase();
-                let strip = &engine.channels[slot_idx].strip;
-
-                if action == "list" {
-                    let fx_list = strip.get_effect_names();
-                    if fx_list.is_empty() {
-                        println!("📭 Slot [{}] has no active effects.", slot_idx);
+                    let strip_label = slot.strip.name.lock().map(|n| n.to_string()).unwrap_or_default();
+                    let role = if i == 0 { "Mic" } else { "Aux" };
+                    let active = if slot.stream.is_some() {
+                        format!("{GREEN}ON{RESET}")
                     } else {
-                        println!("✨ Active Effects in Slot [{}]:", slot_idx);
-                        for effect_name in fx_list {
-                            println!("  {}", effect_name);
+                        format!("{DIM}OFF{RESET}")
+                    };
+                    let state = if !slot.strip.is_enabled() {
+                        format!("{DIM}DISABLED{RESET}")
+                    } else if slot.strip.muted.load(Ordering::Relaxed) {
+                        format!("{YELLOW}MUTED{RESET}")
+                    } else {
+                        format!("{GREEN}LIVE{RESET}")
+                    };
+                    let vol = slot.strip.volume.load(Ordering::Relaxed);
+                    let sr = slot.sample_rate.load(Ordering::Relaxed);
+                    let fx_cnt = slot.strip.effect_count();
+                    let m_send = if slot.strip.send_to_master.load(Ordering::Relaxed) { "M" } else { "-" };
+                    let mon_send = if slot.strip.send_to_monitor.load(Ordering::Relaxed) { "P" } else { "-" };
+                    let peak = sample_slot_peak(slot);
+
+                    println!(
+                        "  [{i}] {role:<3} {BOLD}{strip_label:<22}{RESET} | Stream:{active} | {state} | Vol:{vol:.2} | {sr}Hz | FX:{fx_cnt} | Bus:{m_send}/{mon_send} | {}",
+                        meter_bar(peak, 14)
+                    );
+                }
+                println!(
+                    "  Master Vol: {BOLD}{:.2}{RESET} | Monitor Vol: {BOLD}{:.2}{RESET}\n",
+                    engine.master_volume.load(Ordering::Relaxed),
+                    engine.monitor_volume.load(Ordering::Relaxed)
+                );
+            }
+
+            "live_meter" => {
+                let interval_ms = parts
+                    .get(1)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .map(|ms| ms.clamp(25, 1000))
+                    .unwrap_or(80);
+                if let Err(e) = run_live_meters(&engine, interval_ms) {
+                    eprintln!("{RED}Live meter error: {e}{RESET}");
+                }
+            }
+
+            "meters" => {
+                if parts.get(1).map(|s| s.eq_ignore_ascii_case("live")).unwrap_or(false) {
+                    if let Err(e) = run_live_meters(&engine, 80) {
+                        eprintln!("{RED}Live meter error: {e}{RESET}");
+                    }
+                    continue;
+                }
+                println!("\n{BOLD}--- Live Peak Snapshot ---{RESET}");
+                for (i, slot) in engine.channels.iter().enumerate() {
+                    let label = slot
+                        .strip
+                        .name
+                        .lock()
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|_| format!("Slot {i}"));
+                    let peak = sample_slot_peak(slot);
+                    println!("  [{i}] {label:<22} {}", meter_bar(peak, 24));
+                }
+                println!();
+            }
+
+            "mic" => {
+                let dev = if parts.len() >= 2 {
+                    parts[1..].join(" ")
+                } else {
+                    match select_device_interactive(
+                        "Select Main Microphone input device",
+                        DeviceDirection::Input,
+                        false,
+                        "Microphone",
+                        Some(is_non_virtual_device),
+                    ) {
+                        Ok(name) if !name.trim().is_empty() => name,
+                        Ok(_) => continue,
+                        Err(e) => {
+                            eprintln!("{RED}Device selection failed: {e}{RESET}");
+                            continue;
                         }
                     }
-                } else if action == "clear" {
-                    strip.clear_effects();
-                    println!("🧹 Cleared all effects from Slot [{}]", slot_idx);
-                } else if action == "remove" {
-                    if parts.len() < 4 {
-                        println!("Usage: fx <slot> remove <effect_index>");
-                        continue;
+                };
+                match engine.start_channel(0, &dev) {
+                    Ok(_) => println!("{GREEN}Main mic set to '{dev}'{RESET}"),
+                    Err(e) => eprintln!("{RED}Failed to switch mic: {e}{RESET}"),
+                }
+            }
+
+            "monitor-dev" => {
+                let dev = if parts.len() >= 2 {
+                    parts[1..].join(" ")
+                } else {
+                    match select_device_interactive(
+                        "Select Monitor / Headphones output device",
+                        DeviceDirection::Output,
+                        false,
+                        "Headphones",
+                        Some(is_non_virtual_device),
+                    ) {
+                        Ok(name) if !name.trim().is_empty() => name,
+                        Ok(_) => continue,
+                        Err(e) => {
+                            eprintln!("{RED}Device selection failed: {e}{RESET}");
+                            continue;
+                        }
                     }
-                    let fx_idx = match parts[3].parse::<usize>() {
-                        Ok(i) => i,
-                        Err(_) => { println!("Invalid effect index."); continue; }
+                };
+                match engine.switch_monitor_device(&dev) {
+                    Ok(_) => println!("{GREEN}Monitor device set to '{dev}'{RESET}"),
+                    Err(e) => eprintln!("{RED}Failed to switch monitor device: {e}{RESET}"),
+                }
+            }
+
+            "start" => {
+                if parts.len() < 2 {
+                    println!("Usage: start <slot> [device_name]");
+                    continue;
+                }
+                let Ok(idx) = parts[1].parse::<usize>() else {
+                    println!("{RED}Invalid slot index.{RESET}");
+                    continue;
+                };
+                if idx == 0 {
+                    println!("{RED}Slot index 0 invalid.{RESET}");
+                    continue;
+                } else if idx >= engine.channels.len() {
+                    println!("{RED}Slot index out of range.{RESET}");
+                    continue;
+                }
+
+                let dev = if parts.len() >= 3 {
+                    parts[2..].join(" ")
+                } else {
+                    let prompt = format!("Select device for Slot [{idx}]");
+                    let chosen = match select_device_interactive(
+                        &prompt,
+                        DeviceDirection::Output,
+                        false,
+                        "",
+                        None::<fn(&str) -> bool>,
+                    ) {
+                        Ok(name) => name,
+                        Err(e) => {
+                            eprintln!("{RED}Device selection cancelled or failed: {e}{RESET}");
+                            continue;
+                        }
                     };
 
-                    if strip.remove_effect(fx_idx) {
-                        println!("🗑️ Removed effect at index [{}] from Slot [{}]", fx_idx, slot_idx);
-                    } else {
-                        println!("❌ Effect index [{}] out of range for Slot [{}]", fx_idx, slot_idx);
-                    }
-                } else if action == "add" {
-                    if parts.len() < 4 {
-                        println!("Usage: fx <slot> add <gain|limiter|lowpass|highpass|dc|delay> [params]");
+                    if chosen.trim().is_empty() {
+                        println!("Cancelled starting slot [{idx}].");
                         continue;
                     }
-                    let effect_type = parts[3].to_lowercase();
+                    chosen
+                };
 
-                    match effect_type.as_str() {
-                        "gain" => {
-                            let val = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
-                            strip.add_effect(GainEffect::new(val));
-                            println!("➕ Added GainEffect ({:.2}) to Slot [{}]", val, slot_idx);
-                        }
-                        "limiter" => {
-                            let val = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.95);
-                            strip.add_effect(LimiterEffect::new(val));
-                            println!("➕ Added LimiterEffect (threshold: {:.2}) to Slot [{}]", val, slot_idx);
-                        }
-                        "lowpass" => {
-                            let val = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
-                            strip.add_effect(LowPassFilter::new(val));
-                            println!("➕ Added LowPassFilter (cutoff: {:.2}) to Slot [{}]", slot_idx, slot_idx);
-                        }
-                        "highpass" => {
-                            let val = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
-                            strip.add_effect(HighPassFilter::new(val));
-                            println!("➕ Added HighPassFilter (cutoff: {:.2}) to Slot [{}]", slot_idx, slot_idx);
-                        }
-                        "dc" => {
-                            strip.add_effect(DcOffsetRemover::new());
-                            println!("➕ Added DcOffsetRemover to Slot [{}]", slot_idx);
-                        }
-                        "delay" => {
-                            let ms = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(250.0);
-                            let fb = parts.get(5).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.4);
-                            let mix = parts.get(6).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.3);
-                            strip.add_effect(DelayEffect::new(ms, fb, mix));
-                            println!("➕ Added DelayEffect ({}ms, fb: {:.2}, mix: {:.2}) to Slot [{}]", ms, fb, mix, slot_idx);
-                        }
-                        "varispeed" => {
-                            let val = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.2);
-                            strip.add_effect(VarispeedEffect::new(val));
-                            println!("➕ Added VarispeedEffect (speed: {:.2}) to Slot [{}]", val, slot_idx);
-                        }
-                        "ringmod" => {
-                            let freq = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(40.0);
-                            strip.add_effect(RingModulator::new(freq));
-                            println!("➕ Added RingModulator (freq: {:.1}Hz) to Slot [{}]", freq, slot_idx);
-                        }
-                        "distortion" => {
-                            let drive = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(5.0);
-                            strip.add_effect(DistortionEffect::new(drive));
-                            println!("➕ Added DistortionEffect (drive: {:.1}) to Slot [{}]", drive, slot_idx);
-                        }
-                        "bitcrusher" => {
-                            let bits = parts.get(4).and_then(|v| v.parse::<u32>().ok()).unwrap_or(8);
-                            let downsample = parts.get(5).and_then(|v| v.parse::<usize>().ok()).unwrap_or(2);
-                            strip.add_effect(BitcrusherEffect::new(bits, downsample));
-                            println!("➕ Added BitcrusherEffect (bits: {}, downsample: {}) to Slot [{}]", bits, downsample, slot_idx);
-                        }
-                        "tremolo" => {
-                            let rate = parts.get(4).and_then(|v| v.parse::<f32>().ok()).unwrap_or(4.0);
-                            let depth = parts.get(5).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.7);
-                            strip.add_effect(TremoloEffect::new(rate, depth));
-                            println!("➕ Added TremoloEffect (rate: {:.1}Hz, depth: {:.2}) to Slot [{}]", rate, depth, slot_idx);
-                        }
-                        _ => {
-                            println!("Unknown effect type: '{}'. Available: gain, limiter, lowpass, highpass, dc, delay", effect_type);
-                        }
-                    }
-                } else {
-                    println!("Invalid fx action. Use 'clear' or 'add'.");
+                match engine.start_channel(idx, &dev) {
+                    Ok(_) => println!("{GREEN}Slot [{idx}] started with '{dev}'{RESET}"),
+                    Err(e) => eprintln!("{RED}Failed to start slot [{idx}]: {e}{RESET}"),
                 }
             }
-            _ => {
-                println!("Unknown command: '{}'. Type 'help' for available commands.", parts[0]);
+
+            "stop" => {
+                if parts.len() < 2 {
+                    println!("Usage: stop <slot> [disable:true/false]");
+                    continue;
+                }
+                let Ok(idx) = parts[1].parse::<usize>() else {
+                    println!("{RED}Invalid slot index.{RESET}");
+                    continue;
+                };
+                let disable = parts.get(2).and_then(|s| s.parse::<bool>().ok()).unwrap_or(false);
+                match engine.stop_channel(idx, disable) {
+                    Ok(_) => println!("Stopped slot [{idx}] (disabled={disable})"),
+                    Err(e) => eprintln!("{RED}Failed to stop slot [{idx}]: {e}{RESET}"),
+                }
             }
+
+            "vol" => {
+                if parts.len() < 3 {
+                    println!("Usage: vol <slot> <0.0-2.0>");
+                    continue;
+                }
+                let (Ok(idx), Ok(val)) = (parts[1].parse::<usize>(), parts[2].parse::<f32>()) else {
+                    println!("{RED}Invalid slot or volume.{RESET}");
+                    continue;
+                };
+                if let Some(slot) = engine.channels.get(idx) {
+                    slot.strip.set_volume(val);
+                    println!("Slot [{idx}] volume -> {:.2}", val.clamp(0.0, 2.0));
+                } else {
+                    println!("{RED}Slot index out of range.{RESET}");
+                }
+            }
+
+            "mute" => {
+                if parts.len() < 3 {
+                    println!("Usage: mute <slot> <true/false>");
+                    continue;
+                }
+                let (Ok(idx), Ok(m)) = (parts[1].parse::<usize>(), parts[2].parse::<bool>()) else {
+                    println!("{RED}Usage: mute <slot> <true/false>{RESET}");
+                    continue;
+                };
+                if let Some(slot) = engine.channels.get(idx) {
+                    slot.strip.set_muted(m);
+                    println!("Slot [{idx}] muted -> {m}");
+                } else {
+                    println!("{RED}Slot index out of range.{RESET}");
+                }
+            }
+
+            "enable" => {
+                if parts.len() < 3 {
+                    println!("Usage: enable <slot> <true/false>");
+                    continue;
+                }
+                let (Ok(idx), Ok(en)) = (parts[1].parse::<usize>(), parts[2].parse::<bool>()) else {
+                    println!("{RED}Usage: enable <slot> <true/false>{RESET}");
+                    continue;
+                };
+                if let Some(slot) = engine.channels.get(idx) {
+                    slot.strip.set_enabled(en);
+                    println!("Slot [{idx}] enabled -> {en}");
+                } else {
+                    println!("{RED}Slot index out of range.{RESET}");
+                }
+            }
+
+            "route" => {
+                if parts.len() < 4 {
+                    println!("Usage: route <slot> <master|monitor> <true/false>");
+                    continue;
+                }
+                let (Ok(idx), Ok(flag)) = (parts[1].parse::<usize>(), parts[3].parse::<bool>()) else {
+                    println!("{RED}Invalid slot or boolean.{RESET}");
+                    continue;
+                };
+                let Some(slot) = engine.channels.get(idx) else {
+                    println!("{RED}Slot index out of range.{RESET}");
+                    continue;
+                };
+                match parts[2].to_lowercase().as_str() {
+                    "master" => {
+                        slot.strip.set_send_to_master(flag);
+                        println!("Slot [{idx}] send_to_master -> {flag}");
+                    }
+                    "monitor" => {
+                        slot.strip.set_send_to_monitor(flag);
+                        println!("Slot [{idx}] send_to_monitor -> {flag}");
+                    }
+                    _ => println!("{RED}Bus must be 'master' or 'monitor'.{RESET}"),
+                }
+            }
+
+            "master" => {
+                if let Some(Ok(val)) = parts.get(1).map(|v| v.parse::<f32>()) {
+                    let clamped = val.clamp(0.0, 2.0);
+                    engine.master_volume.store(clamped, Ordering::Relaxed);
+                    println!("Master volume -> {clamped:.2}");
+                } else {
+                    println!("Usage: master <0.0-2.0>");
+                }
+            }
+
+            "monitor" => {
+                if let Some(Ok(val)) = parts.get(1).map(|v| v.parse::<f32>()) {
+                    let clamped = val.clamp(0.0, 2.0);
+                    engine.monitor_volume.store(clamped, Ordering::Relaxed);
+                    println!("Monitor volume -> {clamped:.2}");
+                } else {
+                    println!("Usage: monitor <0.0-2.0>");
+                }
+            }
+
+            "fx" => {
+                if parts.len() < 3 {
+                    println!("Usage: fx <slot> <list|clear|remove|add> [args...]");
+                    continue;
+                }
+                let Ok(idx) = parts[1].parse::<usize>() else {
+                    println!("{RED}Invalid slot index.{RESET}");
+                    continue;
+                };
+                let Some(slot) = engine.channels.get(idx) else {
+                    println!("{RED}Slot index out of range.{RESET}");
+                    continue;
+                };
+
+                let sr = {
+                    let raw = slot.sample_rate.load(Ordering::Relaxed) as f32;
+                    if raw > 1.0 { raw } else { 44100.0 }
+                };
+
+                match parts[2].to_lowercase().as_str() {
+                    "list" => {
+                        let names = slot.strip.get_effect_names();
+                        if names.is_empty() {
+                            println!("Slot [{idx}] has no effects.");
+                        } else {
+                            println!("{BOLD}Slot [{idx}] Effects:{RESET}");
+                            for n in names {
+                                println!("  {n}");
+                            }
+                        }
+                    }
+                    "clear" => {
+                        slot.strip.clear_effects();
+                        println!("Cleared effects on slot [{idx}].");
+                    }
+                    "remove" => {
+                        let Some(Ok(fx_idx)) = parts.get(3).map(|s| s.parse::<usize>()) else {
+                            println!("Usage: fx <slot> remove <effect_index>");
+                            continue;
+                        };
+                        if slot.strip.remove_effect(fx_idx) {
+                            println!("Removed effect [{fx_idx}] from slot [{idx}].");
+                        } else {
+                            println!("{RED}Effect index [{fx_idx}] out of range.{RESET}");
+                        }
+                    }
+                    "add" => {
+                        let Some(fx_type) = parts.get(3).map(|s| s.to_lowercase()) else {
+                            println!("Usage: fx <slot> add <effect_name> [params...]");
+                            continue;
+                        };
+                        match fx_type.as_str() {
+                            "gain" => {
+                                let v = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+                                slot.strip.add_effect(GainEffect::new(v));
+                                println!("{GREEN}+ Gain ({v:.2}) -> slot [{idx}]{RESET}");
+                            }
+                            "limiter" => {
+                                let v = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.95);
+                                slot.strip.add_effect(LimiterEffect::new(v));
+                                println!("{GREEN}+ Limiter ({v:.2}) -> slot [{idx}]{RESET}");
+                            }
+                            "gate" => {
+                                let th = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.02);
+                                let rel = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(80.0);
+                                slot.strip.add_effect(NoiseGateEffect::with_sample_rate(th, rel, sr));
+                                println!("{GREEN}+ NoiseGate (th={th:.3}, rel={rel:.0}ms, {sr:.0}Hz) -> slot [{idx}]{RESET}");
+                            }
+                            "lowpass" => {
+                                let c = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.5);
+                                slot.strip.add_effect(LowPassFilter::new(c));
+                                println!("{GREEN}+ LowPass ({c:.2}) -> slot [{idx}]{RESET}");
+                            }
+                            "highpass" => {
+                                let c = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.5);
+                                slot.strip.add_effect(HighPassFilter::new(c));
+                                println!("{GREEN}+ HighPass ({c:.2}) -> slot [{idx}]{RESET}");
+                            }
+                            "delay" => {
+                                let ms = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(250.0);
+                                let fb = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.4);
+                                let mix = parts.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.3);
+                                slot.strip.add_effect(DelayEffect::with_sample_rate(ms, fb, mix, sr));
+                                println!("{GREEN}+ Delay ({ms:.0}ms, fb={fb:.2}, mix={mix:.2}) -> slot [{idx}]{RESET}");
+                            }
+                            "chorus" => {
+                                let rate = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.2);
+                                let depth = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(4.0);
+                                let mix = parts.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.35);
+                                slot.strip.add_effect(ChorusEffect::with_sample_rate(rate, depth, mix, sr));
+                                println!("{GREEN}+ Chorus ({rate:.1}Hz, {depth:.1}ms, mix={mix:.2}) -> slot [{idx}]{RESET}");
+                            }
+                            "varispeed" => {
+                                let spd = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+                                slot.strip.add_effect(VarispeedEffect::new(spd));
+                                println!("{GREEN}+ Varispeed ({spd:.2}) -> slot [{idx}]{RESET}");
+                            }
+                            "ringmod" => {
+                                let freq = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(40.0);
+                                slot.strip.add_effect(RingModulator::with_sample_rate(freq, sr));
+                                println!("{GREEN}+ RingMod ({freq:.1}Hz) -> slot [{idx}]{RESET}");
+                            }
+                            "bitcrusher" => {
+                                let bits = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(8);
+                                let ds = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(2);
+                                slot.strip.add_effect(BitcrusherEffect::new(bits, ds));
+                                println!("{GREEN}+ Bitcrusher ({bits}b, ds={ds}) -> slot [{idx}]{RESET}");
+                            }
+                            "tremolo" => {
+                                let rate = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(4.0);
+                                let depth = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.7);
+                                slot.strip.add_effect(TremoloEffect::with_sample_rate(rate, depth, sr));
+                                println!("{GREEN}+ Tremolo ({rate:.1}Hz, depth={depth:.2}) -> slot [{idx}]{RESET}");
+                            }
+                            "distortion" => {
+                                let drv = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(5.0);
+                                slot.strip.add_effect(DistortionEffect::new(drv));
+                                println!("{GREEN}+ Distortion ({drv:.1}) -> slot [{idx}]{RESET}");
+                            }
+                            _ => println!("{RED}Unknown effect '{fx_type}'.{RESET}"),
+                        }
+                    }
+                    _ => println!("{RED}Unknown fx action. Use list, clear, remove, or add.{RESET}"),
+                }
+            }
+
+            "presets" => match list_saved_configs() {
+                Ok(items) if items.is_empty() => println!("No saved presets found."),
+                Ok(items) => {
+                    println!("\n{BOLD}--- Saved Presets ---{RESET}");
+                    for p in items {
+                        println!("  {BOLD}{}{RESET} ({}) — {} ch", p.config_name, p.file_name, p.channel_count);
+                    }
+                    println!();
+                }
+                Err(e) => eprintln!("{RED}Failed to list presets: {e}{RESET}"),
+            },
+
+            "save" => {
+                if parts.len() < 2 {
+                    println!("Usage: save <preset_name>");
+                    continue;
+                }
+                let name = parts[1..].join(" ");
+                let cfg = engine.to_config(name.clone());
+                let path = audio_core::app_config_path(&format!("{name}.json"));
+                match save_config(&path, &cfg) {
+                    Ok(_) => println!("{GREEN}Saved preset '{name}' to {}{RESET}", path.display()),
+                    Err(e) => eprintln!("{RED}Failed to save preset: {e}{RESET}"),
+                }
+            }
+
+            "load" => {
+                if parts.len() < 2 {
+                    println!("Usage: load <preset_name>");
+                    continue;
+                }
+                let name = parts[1..].join(" ");
+                let path = audio_core::app_config_path(&format!("{name}.json"));
+                match load_config(&path) {
+                    Ok(cfg) => match AudioEngine::start_from_config(&cfg) {
+                        Ok(new_engine) => {
+                            engine.stop();
+                            engine = new_engine;
+                            println!("{GREEN}Loaded preset '{name}'.{RESET}");
+                        }
+                        Err(e) => eprintln!("{RED}Failed to apply preset '{name}': {e}{RESET}"),
+                    },
+                    Err(e) => eprintln!("{RED}Failed to load preset: {e}{RESET}"),
+                }
+            }
+
+            _ => println!("Unknown command '{cmd}'. Type {BOLD}help{RESET} for commands."),
         }
     }
 
-    // 4. Drop audio engine to stop streams cleanly
-    println!("\nStopping audio engine streams...");
+    println!("\nStopping audio engine...");
+    engine.stop();
     drop(engine);
-
-    //== Disabling hiding devices on close for now to prevent UAC fatigue ==
-    // Note: May circle back on this in future
-
-    // println!("Waiting for Windows to unregister audio endpoints...");
-    // thread::sleep(Duration::from_secs(4));
-
-    // // 5. Disable virtual audio devices on shutdown
-    // println!("Hiding virtual audio devices...");
-    // device_manager::set_voicemeeter_devices_enabled(false)?;
-
-    println!("Application shutdown cleanly.");
+    println!("{GREEN}Shutdown complete.{RESET}");
     Ok(())
 }
