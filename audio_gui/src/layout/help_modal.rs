@@ -147,9 +147,9 @@ pub fn render_help_modal(
                             ui.add_space(4.0);
                             ui.label("• Color dot: Picks the channel accent color.");
                             ui.label("• Speaker icon: Selects the output device to capture audio from apps or the main output.");
-                            ui.label("• Meter & Dial: Shows live level and adjusts channel volume.");
+                            ui.label("• Meter & Volume / Pan Dials: Shows live level and adjusts channel volume and pan.");
                             ui.label("• Effect Rack: Add and adjust effects to channel in real time.");
-                            ui.label("• Master & Monitor: Toggles to push audio to master / monitor output.");    
+                            ui.label("• Master & Monitor: Toggles to route audio to master / monitor output.");    
                         }
                         HelpTab::Routing => {
                             ui.strong("Windows 11 Routing");

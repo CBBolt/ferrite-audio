@@ -51,6 +51,7 @@ impl EngineConfig {
             enabled: index == 0,
             muted: false,
             volume: 1.0,
+            pan: 0.0,
             send_to_master: true,
             send_to_monitor: false,
             effects: Vec::new(),
@@ -73,6 +74,7 @@ impl EngineConfig {
 
         for ch in &mut self.channels {
             ch.volume = ch.volume.clamp(0.0, 2.0);
+            ch.pan = ch.pan.clamp(-1.0, 1.0);
         }
 
         if self.channels.len() < expected_slots {
@@ -90,6 +92,7 @@ impl EngineConfig {
 pub struct ChannelConfig {
     pub name: String,
     pub color: Option<[u8; 3]>,
+    pub pan: f32,
     pub device: Option<String>,
     pub enabled: bool,
     pub muted: bool,
@@ -108,6 +111,7 @@ impl Default for ChannelConfig {
             enabled: false,
             muted: false,
             volume: 1.0,
+            pan: 0.0,
             send_to_master: true,
             send_to_monitor: false,
             effects: Vec::new(),

@@ -4,8 +4,13 @@ use cpal::{
     traits::{DeviceTrait, HostTrait},
 };
 use inquire::Select;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
-use audio_core::{MIN_AUX_CHANNELS, MAX_AUX_CHANNELS};
+use audio_core::{AudioEngine, MIN_AUX_CHANNELS, MAX_AUX_CHANNELS};
+use crate::colors::*;
 
 /// Helper to prompt the user for input with a default fallback option.
 pub fn prompt_user(prompt: &str, default: &str) -> io::Result<String> {
@@ -138,4 +143,78 @@ pub fn select_aux_channel_count(default_count: usize) -> Result<usize, Box<dyn s
             Ok(parsed.min(MIN_AUX_CHANNELS))
         }
     }
+}
+
+pub fn meter_bar(peak: f32, width: usize) -> String {
+    let clamped = peak.clamp(0.0, 1.0);
+    let filled = ((clamped * width as f32).round() as usize).min(width);
+    let color = if clamped > 0.85 {
+        RED
+    } else if clamped > 0.6 {
+        YELLOW
+    } else {
+        GREEN
+    };
+    let bar = "█".repeat(filled);
+    let empty = "░".repeat(width.saturating_sub(filled));
+    format!("{color}[{bar}{empty}]{RESET} {clamped:>4.2}")
+}
+
+pub fn sample_slot_peak(slot: &audio_core::ChannelSlot) -> f32 {
+    let mut peak = 0.0_f32;
+    if let Ok(mut guard) = slot.viz_consumer.try_lock() {
+        if let Some(ref mut cons) = *guard {
+            while let Some(s) = cons.pop() {
+                if s.is_finite() {
+                    peak = peak.max(s.abs());
+                }
+            }
+        }
+    }
+    peak
+}
+
+pub fn run_live_meters(engine: &AudioEngine, interval_ms: u64) -> io::Result<()> {
+    let channel_count = engine.channels.len();
+    if channel_count == 0 {
+        return Ok(());
+    }
+
+    let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_reader = Arc::clone(&stop_flag);
+
+    // Wait for Enter on a background thread so the meter loop can refresh smoothly
+    thread::spawn(move || {
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+        stop_reader.store(true, Ordering::Relaxed);
+    });
+
+    println!("\n{BOLD}--- Live Meters (press Enter to stop) ---{RESET}");
+    let mut first_frame = true;
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        if !first_frame {
+            // Move cursor up to overwrite the previous meter block
+            print!("\x1b[{}A", channel_count);
+        }
+        first_frame = false;
+
+        for (i, slot) in engine.channels.iter().enumerate() {
+            let label = slot
+                .strip
+                .name
+                .lock()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|_| format!("Slot {i}"));
+            let peak = sample_slot_peak(slot);
+            // \r + clear line avoids leftover characters if widths vary
+            println!("\r\x1b[2K  [{i}] {label:<50} {}", meter_bar(peak, 24));
+        }
+        io::stdout().flush()?;
+        thread::sleep(Duration::from_millis(interval_ms));
+    }
+
+    println!();
+    Ok(())
 }

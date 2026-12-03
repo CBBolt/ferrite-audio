@@ -4,6 +4,8 @@ use ringbuf::HeapRb;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use std::f32::consts::FRAC_PI_4;
+
 use crate::config::{ChannelConfig, EngineConfig, MAX_AUX_CHANNELS, MIN_AUX_CHANNELS};
 use crate::effects::{AudioEffect, EffectConfig};
 
@@ -30,10 +32,46 @@ impl AtomicF32 {
 
 type EffectChain = Vec<Box<dyn AudioEffect>>;
 
+fn f32_frame_to_stereo(frame: &[f32]) -> (f32, f32) {
+    match frame.len() {
+        0 => (0.0, 0.0),
+        1 => {
+            let s = if frame[0].is_finite() { frame[0] } else { 0.0 };
+            (s, s)
+        }
+        _ => {
+            let l = if frame[0].is_finite() { frame[0] } else { 0.0 };
+            let r = if frame[1].is_finite() { frame[1] } else { 0.0 };
+            (l, r)
+        }
+    }
+}
+
+fn i16_frame_to_stereo(frame: &[i16]) -> (f32, f32) {
+    let scale = 1.0_f32 / (i16::MAX as f32);
+    match frame.len() {
+        0 => (0.0, 0.0),
+        1 => {
+            let s = frame[0] as f32 * scale;
+            let s = if s.is_finite() { s } else { 0.0 };
+            (s, s)
+        }
+        _ => {
+            let l = frame[0] as f32 * scale;
+            let r = frame[1] as f32 * scale;
+            (
+                if l.is_finite() { l } else { 0.0 },
+                if r.is_finite() { r } else { 0.0 },
+            )
+        }
+    }
+}
+
 /// Represents an individual audio channel strip (Volume, Mute, Enabled state, and Effects Chain).
 pub struct ChannelStrip {
     pub name: Mutex<Arc<str>>,
     pub volume: Arc<AtomicF32>,
+    pub pan: AtomicU32,
     pub muted: Arc<AtomicBool>,
     pub enabled: Arc<AtomicBool>,
     pub send_to_master: Arc<AtomicBool>,
@@ -54,6 +92,7 @@ impl ChannelStrip {
         Self {
             name: Mutex::new(name.into()),
             volume: Arc::new(AtomicF32::new(volume)),
+            pan: AtomicU32::new(0.0_f32.to_bits()),
             muted: Arc::new(AtomicBool::new(false)),
             enabled: Arc::new(AtomicBool::new(enabled)),
             send_to_master: Arc::new(AtomicBool::new(true)),
@@ -62,6 +101,56 @@ impl ChannelStrip {
             effects_atomic: AtomicPtr::new(ptr),
             retired_chains: Mutex::new(Vec::new()),
         }
+    }
+
+    fn sanitize_pan(val: f32) -> f32 {
+        if val.is_finite() {
+            val.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn set_pan(&self, val: f32) {
+        self.pan
+            .store(Self::sanitize_pan(val).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn get_pan(&self) -> f32 {
+        Self::sanitize_pan(f32::from_bits(self.pan.load(Ordering::Relaxed)))
+    }
+
+    /// Constant-power stereo gains `(left_gain, right_gain)` for `pan` in `-1.0..=1.0`.
+    pub fn pan_gains(&self) -> (f32, f32) {
+        let p = self.get_pan();
+        // Map [-1.0, 1.0] -> [0.0, PI/2]
+        let angle = (p + 1.0) * FRAC_PI_4;
+        (angle.cos(), angle.sin())
+    }
+
+    pub fn process_stereo(&self, (mut left, mut right): (f32, f32)) -> (f32, f32) {
+        if !self.is_enabled() || self.muted.load(Ordering::Relaxed) {
+            return (0.0, 0.0);
+        }
+
+        let ptr = self.effects_atomic.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            unsafe {
+                Arc::increment_strong_count(ptr as *const EffectChain);
+                let chain_arc = Arc::from_raw(ptr as *const EffectChain);
+                let raw_slice =
+                    std::slice::from_raw_parts_mut((*ptr).as_mut_ptr(), (*ptr).len());
+                for effect in raw_slice.iter_mut() {
+                    (left, right) = effect.process_stereo((left, right));
+                }
+                drop(chain_arc);
+            }
+        }
+
+        let vol = self.volume.load(Ordering::Relaxed);
+        let (pan_l, pan_r) = self.pan_gains();
+
+        (left * vol * pan_l, right * vol * pan_r)
     }
 
     /// Replaces the boxed effect at `index` and publishes a new lock-free snapshot.
@@ -237,33 +326,6 @@ impl ChannelStrip {
             .unwrap_or_default()
     }
 
-    /// Real-time lock-free sample processor.
-    #[inline]
-    pub fn process(&self, mut sample: f32) -> f32 {
-        if !self.is_enabled() || self.muted.load(Ordering::Relaxed) {
-            return 0.0;
-        }
-
-        let ptr = self.effects_atomic.load(Ordering::Acquire);
-        if !ptr.is_null() {
-            unsafe {
-                Arc::increment_strong_count(ptr as *const EffectChain);
-                let chain_arc = Arc::from_raw(ptr as *const EffectChain);
-                // Note: for multi-instance thread safety without mutating shared trait objects
-                // across callbacks, consider per-slot/per-callback DSP instances in effects.rs.
-                let raw_slice =
-                    std::slice::from_raw_parts_mut((*ptr).as_mut_ptr(), (*ptr).len());
-                for effect in raw_slice.iter_mut() {
-                    sample = effect.process(sample);
-                }
-                drop(chain_arc);
-            }
-        }
-
-        let vol = self.volume.load(Ordering::Relaxed);
-        sample * vol
-    }
-
     /// Removes and resets all active effects on this channel strip.
     pub fn clear_effects(&self) {
         if let Ok(mut fx) = self.effects_control.lock() {
@@ -393,6 +455,7 @@ impl AudioEngine {
                 *strip.name.lock().unwrap() = Arc::from(ch_cfg.name.as_str());
             }
             strip.set_volume(ch_cfg.volume);
+            strip.set_pan(ch_cfg.pan);
             strip.set_muted(ch_cfg.muted);
             strip.set_send_to_master(ch_cfg.send_to_master);
             strip.set_send_to_monitor(ch_cfg.send_to_monitor);
@@ -444,6 +507,7 @@ impl AudioEngine {
             let enabled = strip.is_enabled();
             let muted = strip.muted.load(Ordering::Relaxed);
             let volume = strip.volume.load(Ordering::Relaxed);
+            let pan = strip.get_pan();
             let send_to_master = strip.send_to_master.load(Ordering::Relaxed);
             let send_to_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
 
@@ -472,6 +536,7 @@ impl AudioEngine {
                 enabled,
                 muted,
                 volume,
+                pan,
                 send_to_master,
                 send_to_monitor,
                 effects,
@@ -576,7 +641,7 @@ impl AudioEngine {
             &monitor_out_consumer,
         )?;
 
-        println!("🚀 Dynamic Multi-channel Audio Engine active!");
+        // println!("🚀 Dynamic Multi-channel Audio Engine active!");
 
         Ok(Self {
             channels,
@@ -604,7 +669,7 @@ impl AudioEngine {
             .devices()?
             .find(|d| d.name().map(|n| n.contains(output_name)).unwrap_or(false))
             .ok_or_else(|| anyhow::anyhow!("{} output device '{}' not found", label, output_name))?;
-        println!("{} Output -> {}", label, dev.name()?);
+        // println!("{} Output -> {}", label, dev.name()?);
 
         let stream_config: cpal::StreamConfig = dev.default_output_config()?.into();
         let out_channels = (stream_config.channels as usize).max(1);
@@ -615,25 +680,41 @@ impl AudioEngine {
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 let vol = volume.load(Ordering::Relaxed);
                 for frame in data.chunks_mut(out_channels) {
-                    let mut mixed = 0.0_f32;
+                    let mut mixed_l = 0.0_f32;
+                    let mut mixed_r = 0.0_f32;
+
                     for consumer_arc in consumers.iter() {
-                        let raw = if let Ok(mut guard) = consumer_arc.try_lock() {
+                        let (ch_l, ch_r) = if let Ok(mut guard) = consumer_arc.try_lock() {
                             if let Some(ref mut cons) = *guard {
-                                cons.pop().unwrap_or(0.0)
+                                let l = cons.pop().unwrap_or(0.0);
+                                let r = cons.pop().unwrap_or(0.0);
+                                (l, r)
                             } else {
-                                0.0
+                                (0.0, 0.0)
                             }
                         } else {
-                            0.0
+                            (0.0, 0.0)
                         };
-                        mixed += raw;
+                        mixed_l += ch_l;
+                        mixed_r += ch_r;
                     }
 
-                    let out_sample = (mixed * vol).clamp(-1.0, 1.0);
-                    for ch_sample in frame.iter_mut() {
-                        *ch_sample = out_sample;
+                    let out_l = (mixed_l * vol).clamp(-1.0, 1.0);
+                    let out_r = (mixed_r * vol).clamp(-1.0, 1.0);
+
+                    if out_channels == 1 {
+                        frame[0] = ((out_l + out_r) * 0.5).clamp(-1.0, 1.0);
+                    } else {
+                        frame[0] = out_l;
+                        frame[1] = out_r;
+                        // Any extra hardware output channels (3+) get silence or a mono fold
+                        for ch_sample in frame[2..].iter_mut() {
+                            *ch_sample = 0.0;
+                        }
                     }
-                    let _ = prod_out.push(out_sample);
+
+                    let _ = prod_out.push(out_l);
+                    let _ = prod_out.push(out_r);
                 }
             },
             move |err| eprintln!("{} output error: {}", label_owned, err),
@@ -743,20 +824,20 @@ impl AudioEngine {
             .find(|d| d.name().map(|n| n.contains(&name_string)).unwrap_or(false))
             .ok_or_else(|| anyhow::anyhow!("Device matching '{}' not found", name_string))?;
 
-        println!(
-            "-> Opening input stream for target: '{}' (Matched hardware: '{}')",
-            name_string,
-            device.name()?
-        );
+        // println!(
+        //     "-> Opening input stream for target: '{}' (Matched hardware: '{}')",
+        //     name_string,
+        //     device.name()?
+        // );
 
         let (sample_format, stream_config): (SampleFormat, cpal::StreamConfig) =
             match device.default_input_config() {
                 Ok(config) => {
-                    println!(
-                        "   Using default input config: Sample Rate = {}, Channels = {}",
-                        config.sample_rate().0,
-                        config.channels()
-                    );
+                    // println!(
+                    //     "   Using default input config: Sample Rate = {}, Channels = {}",
+                    //     config.sample_rate().0,
+                    //     config.channels()
+                    // );
                     (config.sample_format(), config.into())
                 }
                 Err(e) => {
@@ -771,11 +852,11 @@ impl AudioEngine {
                             err
                         )
                     })?;
-                    println!(
-                        "   Using output config fallback: Sample Rate = {}, Channels = {}",
-                        config.sample_rate().0,
-                        config.channels()
-                    );
+                    // println!(
+                    //     "   Using output config fallback: Sample Rate = {}, Channels = {}",
+                    //     config.sample_rate().0,
+                    //     config.channels()
+                    // );
                     (config.sample_format(), config.into())
                 }
             };
@@ -792,12 +873,28 @@ impl AudioEngine {
                     let send_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
 
                     for frame in data.chunks(in_channels) {
-                        let mono = frame.iter().sum::<f32>() / (frame.len().max(1) as f32);
-                        let processed = strip.process(mono);
+                        let stereo = f32_frame_to_stereo(frame);
+                        let (out_l, out_r) = strip.process_stereo(stereo);
 
-                        let _ = prod_master.push(if send_master { processed } else { 0.0 });
-                        let _ = prod_monitor.push(if send_monitor { processed } else { 0.0 });
-                        let _ = prod_viz.push(processed);
+                        let (m_l, m_r) = if send_master {
+                            (out_l, out_r)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        let (mon_l, mon_r) = if send_monitor {
+                            (out_l, out_r)
+                        } else {
+                            (0.0, 0.0)
+                        };
+
+                        let _ = prod_master.push(m_l);
+                        let _ = prod_master.push(m_r);
+
+                        let _ = prod_monitor.push(mon_l);
+                        let _ = prod_monitor.push(mon_r);
+
+                        let _ = prod_viz.push(out_l);
+                        let _ = prod_viz.push(out_r);
                     }
                 },
                 err_fn,
@@ -810,16 +907,28 @@ impl AudioEngine {
                     let send_monitor = strip.send_to_monitor.load(Ordering::Relaxed);
 
                     for frame in data.chunks(in_channels) {
-                        let mono = frame
-                            .iter()
-                            .map(|&s| s as f32 / i16::MAX as f32)
-                            .sum::<f32>()
-                            / (frame.len().max(1) as f32);
-                        let processed = strip.process(mono);
+                        let stereo = i16_frame_to_stereo(frame);
+                        let (out_l, out_r) = strip.process_stereo(stereo);
 
-                        let _ = prod_master.push(if send_master { processed } else { 0.0 });
-                        let _ = prod_monitor.push(if send_monitor { processed } else { 0.0 });
-                        let _ = prod_viz.push(processed);
+                        let (m_l, m_r) = if send_master {
+                            (out_l, out_r)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        let (mon_l, mon_r) = if send_monitor {
+                            (out_l, out_r)
+                        } else {
+                            (0.0, 0.0)
+                        };
+
+                        let _ = prod_master.push(m_l);
+                        let _ = prod_master.push(m_r);
+
+                        let _ = prod_monitor.push(mon_l);
+                        let _ = prod_monitor.push(mon_r);
+
+                        let _ = prod_viz.push(out_l);
+                        let _ = prod_viz.push(out_r);
                     }
                 },
                 err_fn,
@@ -882,12 +991,12 @@ impl AudioEngine {
         *slot.device_name.lock().unwrap() = Some(device_name.to_string());
         *slot.strip.name.lock().unwrap() = Arc::from(device_name);
 
-        let label = if slot_index == 0 {
-            "Main Mic".to_string()
-        } else {
-            format!("Aux Slot {}", slot_index)
-        };
-        println!("✅ {} active with device '{}'", label, device_name);
+        // let label = if slot_index == 0 {
+        //     "Main Mic".to_string()
+        // } else {
+        //     format!("Aux Slot {}", slot_index)
+        // };
+        // println!("✅ {} active with device '{}'", label, device_name);
         Ok(())
     }
 
@@ -913,7 +1022,7 @@ impl AudioEngine {
         }
 
         slot.strip.flush_retired_effects();
-        println!("⏹️ Channel Slot [{}] stopped and removed from mix.", slot_index);
+        // println!("⏹️ Channel Slot [{}] stopped and removed from mix.", slot_index);
         Ok(())
     }
 
@@ -933,10 +1042,10 @@ impl AudioEngine {
         }
         self._monitor_output_stream = Some(new_stream);
         *self.monitor_output_name.lock().unwrap() = monitor_output_name.to_string();
-        println!(
-            "🎧 Successfully switched monitor output to '{}'",
-            monitor_output_name
-        );
+        // println!(
+        //     "🎧 Successfully switched monitor output to '{}'",
+        //     monitor_output_name
+        // );
         Ok(())
     }
 }

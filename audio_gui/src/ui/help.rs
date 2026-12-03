@@ -14,6 +14,7 @@ struct DummyChannelPreviewState {
     send_to_master: bool,
     send_to_monitor: bool,
     volume: f32,
+    pan: f32,
     meter_level: (f32, f32),
     selected_device: String,
 }
@@ -29,6 +30,7 @@ impl Default for DummyChannelPreviewState {
             send_to_master: true,
             send_to_monitor: false,
             volume: 1.0,
+            pan: 0.0,
             meter_level: (0.45, 0.38),
             selected_device: "Virtual Mic".to_string(),
         }
@@ -78,7 +80,7 @@ pub fn dummy_channel_strip_ui(
             color: egui::Color32::from_black_alpha(100),
         })
         .show(ui, |ui| {
-            ui.set_width(150.0);
+            ui.set_width(200.0);
             ui.set_height(275.0);
 
             let is_active = state.is_active;
@@ -220,7 +222,7 @@ pub fn dummy_channel_strip_ui(
 
                     ui.add(
                         egui::TextEdit::singleline(&mut state.name)
-                            .desired_width(40.0)
+                            .desired_width(80.0)
                             .frame(false),
                     );
 
@@ -338,13 +340,37 @@ pub fn dummy_channel_strip_ui(
 
                     // 3. Gain dial, Mute button, and Master / Monitor routing toggles
                     ui.horizontal(|ui| {
-                        let _ = rotary_dial(
-                            ui,
-                            &mut state.volume,
-                            0.0..=2.0,
-                            None,
-                            Some(state.accent),
-                        );
+                        // let _ = rotary_dial(
+                        //     ui,
+                        //     &mut state.volume,
+                        //     0.0..=2.0,
+                        //     None,
+                        //     Some(state.accent),
+                        // );
+
+                        ui.vertical(|ui| {
+                            let dial_resp = rotary_dial(ui, &mut state.volume, 0.0..=2.0, None, Some(state.accent));
+                            
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(dial_resp.rect.width(), ui.text_style_height(&egui::TextStyle::Small)),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.label(egui::RichText::new("VOLUME").small());
+                                },
+                            );
+                        });
+
+                        ui.vertical(|ui| {
+                            let dial_resp = rotary_dial(ui, &mut state.pan, -1.0..=1.0, None, Some(state.accent));
+
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(dial_resp.rect.width(), ui.text_style_height(&egui::TextStyle::Small)),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.label(egui::RichText::new("PAN").small());
+                                },
+                            );
+                        });
 
                         let mute_off = egui::Image::new(egui::include_image!(
                             "../../assets/speaker-sound.svg"
@@ -361,7 +387,7 @@ pub fn dummy_channel_strip_ui(
                             egui::vec2(24.0, 24.0),
                             4.0,
                             4.0,
-                            None,
+                            Some(egui::Color32::from_rgb(255, 255, 255)),
                             Some(egui::Color32::from_rgb(239, 68, 68)),
                             None,
                         )

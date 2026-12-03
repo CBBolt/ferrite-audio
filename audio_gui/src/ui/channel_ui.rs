@@ -70,7 +70,7 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
         })
         .show(ui, |ui| {
             // Fix the width of each channel strip card
-            ui.set_width(150.0);
+            ui.set_width(200.0);
             ui.set_height(275.0);
             
             let is_active = slot.strip.is_enabled();
@@ -237,7 +237,7 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
                     // Safe text input for channel name
                     ui.add(
                         egui::TextEdit::singleline(name)
-                            .desired_width(40.0)
+                            .desired_width(80.0)
                             .frame(false)
                     );
                     
@@ -307,11 +307,37 @@ pub fn channel_strip_ui<FStop, FStart, FEnable, FDisable>(
 
                     // Volume, Mute, Routing Buttons
                     ui.horizontal(|ui| {
-                        let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
-                                                
-                        if rotary_dial(ui, &mut strip_vol, 0.0..=2.0, None, Some(*accent_color)).changed() {
-                            slot.strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
-                        }
+                        ui.vertical(|ui| {
+                            let mut strip_vol = slot.strip.volume.load(std::sync::atomic::Ordering::Relaxed);
+                            let dial_resp = rotary_dial(ui, &mut strip_vol, 0.0..=2.0, None, Some(*accent_color));
+                            if dial_resp.changed() {
+                                slot.strip.volume.store(strip_vol, std::sync::atomic::Ordering::Relaxed);
+                            }
+
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(dial_resp.rect.width(), ui.text_style_height(&egui::TextStyle::Small)),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.label(egui::RichText::new("VOLUME").small());
+                                },
+                            );
+                        });
+
+                        ui.vertical(|ui| {
+                            let mut strip_pan = slot.strip.get_pan();
+                            let dial_resp = rotary_dial(ui, &mut strip_pan, -1.0..=1.0, None, Some(*accent_color));
+                            if dial_resp.changed() {
+                                slot.strip.set_pan(strip_pan);
+                            }
+
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(dial_resp.rect.width(), ui.text_style_height(&egui::TextStyle::Small)),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.label(egui::RichText::new("PAN").small());
+                                },
+                            );
+                        });
 
                         let mut muted = slot.strip.muted.load(std::sync::atomic::Ordering::Relaxed);
 
