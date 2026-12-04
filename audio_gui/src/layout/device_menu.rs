@@ -52,6 +52,7 @@ impl VirtualDriverSetup {
         }
 
         if self.stage == SetupStage::InitialCheck {
+            render_initial_check_card(ui, accent);
             self.drivers_ok = verify_virtual_drivers();
 
             if self.drivers_ok {
@@ -258,4 +259,29 @@ fn render_inline_prompt(
         });
 
     choice
+}
+
+fn render_initial_check_card(ui: &mut egui::Ui, accent: egui::Color32) {
+    ui.heading("Audio Setup");
+    ui.add_space(8.0);
+
+    egui::Frame::default()
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(egui::Stroke::new(1.0_f32, accent.linear_multiply(0.55)))
+        .rounding(8.0)
+        .inner_margin(egui::Margin::same(16.0))
+        .show(ui, |ui| {
+            ui.set_max_width(480.0);
+            ui.horizontal(|ui| {
+                // Accent vertical bar or badge dot for visual polish
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(4.0, 20.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 2.0, accent);
+                ui.add_space(6.0);
+                ui.strong("Checking Virtual Audio Devices");
+            });
+            ui.add_space(6.0);
+            ui.label("Detecting virtual audio endpoints (VB-Cable / Voicemeeter).");
+            ui.add_space(2.0);
+            ui.colored_label(accent, "Please wait...");
+        });
 }

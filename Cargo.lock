@@ -442,38 +442,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "audio_cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "audio_core",
- "cpal",
- "inquire",
-]
-
-[[package]]
 name = "audio_core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "cpal",
  "directories",
- "ringbuf",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "audio_gui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "audio_core",
- "cpal",
- "eframe",
- "egui",
- "egui_extras",
- "image",
  "ringbuf",
  "serde",
  "serde_json",
@@ -1351,6 +1325,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "ferrite_cli"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "audio_core",
+ "cpal",
+ "inquire",
+]
+
+[[package]]
+name = "ferrite_gui"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "audio_core",
+ "cpal",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "image",
+ "ringbuf",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

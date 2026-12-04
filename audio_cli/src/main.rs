@@ -56,7 +56,7 @@ impl CLIState {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("{CYAN}{BOLD}=== Audio Engine Controller (CLI) ==={RESET}");
+    println!("{CYAN}{BOLD}=== Ferrite Audio Engine Controller (CLI) ==={RESET}");
 
     println!("Checking virtual audio drivers (VB-Cable / Voicemeeter)...");
     let mut drivers_found = verify_virtual_drivers();
@@ -103,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let stdin = io::stdin();
     loop {
-        print!("{CYAN}{BOLD}audio-cli>{RESET} ");
+        print!("{CYAN}{BOLD}ferrite-cli>{RESET} ");
         io::stdout().flush()?;
 
         let mut input = String::new();
@@ -117,7 +117,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let cmd = parts[0].to_lowercase();
 
         match cmd.as_str() {
-            "exit" | "quit" => break,
+            "quit" | "exit" => {
+                let disable_devices = parts
+                    .get(1)
+                    .map(|arg| arg.eq_ignore_ascii_case("disable") || arg.eq_ignore_ascii_case("--disable"))
+                    .unwrap_or(false);
+
+                if parts.len() > 2 || (parts.len() == 2 && !disable_devices) {
+                    println!("Usage: {} [disable]", parts[0]);
+                    continue;
+                }
+
+                // Stop active streams before disabling virtual audio endpoints
+                let _ = state.with_engine(|eng| {
+                    eng.stop();
+                });
+
+                if disable_devices {
+                    println!("Disabling virtual audio devices before exiting...");
+                    if let Err(e) = set_voicemeeter_devices_enabled(false) {
+                        eprintln!("Failed to disable virtual audio devices: {e}");
+                    }
+                }
+                break;
+            }
             "help" => print_help(),
 
             "engine" => {
@@ -211,7 +234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         eng.monitor_volume.load(Ordering::Relaxed)
                     );
                 }) else {
-                    println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}");
+                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
                     continue;
                 };
             }
@@ -227,13 +250,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match res {
                     Some(Ok(())) => {}
                     Some(Err(e)) => eprintln!("{RED}Live meter error: {e}{RESET}"),
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
             "mic" => {
                 if !state.engine_running {
-                    println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}");
+                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
                     continue;
                 }
                 let dev = if parts.len() >= 2 {
@@ -264,7 +287,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             "monitor" => {
                 if !state.engine_running {
-                    println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}");
+                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
                     continue;
                 }
                 let dev = if parts.len() >= 2 {
@@ -295,7 +318,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             "start" => {
                 if !state.engine_running {
-                    println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}");
+                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
                     continue;
                 }
                 if parts.len() < 2 {
@@ -354,7 +377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             "stop" => {
                 if !state.engine_running {
-                    println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}");
+                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
                     continue;
                 }
                 if parts.len() < 2 {
@@ -371,6 +394,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Ok(_) => println!("Stopped slot [{idx}] (disabled={disable})"),
                         Err(e) => eprintln!("{RED}Failed to stop slot [{idx}]: {e}{RESET}"),
                     }
+                }
+            }
+
+            "name" => {
+                if parts.len() < 3 {
+                    println!("Usage: name <slot> <channel-name>");
+                    continue;
+                }
+
+                let Ok(idx) = parts[1].parse::<usize>() else {
+                    println!("{RED}Invalid slot.{RESET}");
+                    continue;
+                };
+
+                // Joins multi-word names like `name 0 Mic Input` -> "Mic Input"
+                let val = parts[2..].join(" ");
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    println!("{RED}Channel name cannot be empty.{RESET}");
+                    continue;
+                }
+
+                match state.with_engine(|eng| {
+                    if let Some(slot) = eng.channels.get_mut(idx) {
+                        if let Ok(mut guard) = slot.strip.name.lock() {
+                            *guard = Arc::from(trimmed);
+                            println!("Slot [{idx}] name -> {trimmed}");
+                        } else {
+                            eprintln!("{RED}Failed to lock channel name mutex.{RESET}");
+                        }
+                    } else {
+                        println!("{RED}Slot index out of range.{RESET}");
+                    }
+                }) {
+                    Some(()) => {}
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -392,7 +451,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }) {
                     Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -422,7 +481,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }) {
                     Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -444,7 +503,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }) {
                     Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -466,7 +525,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }) {
                     Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -498,7 +557,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }) {
                     Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -513,7 +572,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Master volume -> {clamped:.2}");
                 }) {
                     Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -528,7 +587,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Monitor volume -> {clamped:.2}");
                 }) {
                     Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -675,7 +734,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }) {
                     Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}"),
+                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
                 }
             }
 
@@ -717,7 +776,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let name = parts[1..].join(" ");
                 let cfg_opt = state.with_engine(|eng| eng.to_config(name.clone()));
                 let Some(cfg) = cfg_opt else {
-                    println!("{YELLOW}Engine is not running. Run 'engine-start' first.{RESET}");
+                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
                     continue;
                 };
                 let path = audio_core::app_config_path(&format!("{name}.json"));

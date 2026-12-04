@@ -15,7 +15,12 @@ pub fn render_top_bar(
     mut update_config: impl FnMut(),
 ) {
     ui.horizontal(|ui| {
-        ui.heading("Audio Router - Studio Mixer");
+        let ferrite_image = 
+            egui::Image::new(egui::include_image!("../../assets/ferrite.svg"));
+
+        ui.add(ferrite_image);
+
+        ui.heading("Ferrite - Studio Mixer");
         ui.add_space(20.0);
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

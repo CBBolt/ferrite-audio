@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod ui;
 mod layout;
 mod theme;
@@ -329,8 +331,6 @@ impl AudioApp {
                 self.show_settings = false;
             }
         } else {
-            // If engine wasn't running yet, just start it with these settings
-            // self.start_engine(None);
             self.show_settings = false;
         }
     }
@@ -526,6 +526,8 @@ impl eframe::App for AudioApp {
                                 });
 
                                 aux_actions.push((i, aux_start, aux_stop, aux_disable, aux_enable));
+
+                                ui.add_space(5.0);
                             }
 
                             for (i, start_opt, stop_flag, disable_flag, enable_flag) in aux_actions {
@@ -545,7 +547,6 @@ impl eframe::App for AudioApp {
                     });
                 });
             } else {
-
                 // Check VoiceMeeter devices to make sure they are active
                 // If not, prompt user to enable them or download them
                 if !self.checked_virtual_drivers {
@@ -755,7 +756,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Audio Router Studio Mixer",
+        "Ferrite Studio Mixer",
         options,
         Box::new(|_cc| {
             // Instantiate our app and wrap it for eframe
