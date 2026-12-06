@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::theme::ThemeMode;
 
 pub const UI_SETTINGS_FILE: &str = "settings.json";
-pub const DEFAULT_ACCENT_COLOR: [u8; 3] = [0x3B, 0x82, 0xF6]; // #3B82F6
+pub const DEFAULT_ACCENT_COLOR: [u8; 3] = [0xD1, 0x80, 0x17]; // #d18017
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

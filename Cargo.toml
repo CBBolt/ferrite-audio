@@ -1,7 +1,7 @@
 [workspace]
 members = [
     "audio_core",
-    "audio_cli",
-    "audio_gui",
+    "ferrite_cli",
+    "ferrite_gui",
 ]
 resolver = "2"

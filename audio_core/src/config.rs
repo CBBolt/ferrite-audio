@@ -224,7 +224,7 @@ pub fn save_config_as(
 
 /// Returns the application config directory and ensures it exists.
 pub fn app_config_dir() -> PathBuf {
-    if let Some(proj_dirs) = ProjectDirs::from("dev", "RustAudioMod", "RustAudioMod") {
+    if let Some(proj_dirs) = ProjectDirs::from("dev", "FerriteStudio", "FerriteStudio") {
         let dir = proj_dirs.config_dir().to_path_buf();
         let _ = fs::create_dir_all(&dir);
         return dir;

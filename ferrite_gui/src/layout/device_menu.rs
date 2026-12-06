@@ -51,38 +51,37 @@ impl VirtualDriverSetup {
             return Some(outcome);
         }
 
-        if self.stage == SetupStage::InitialCheck {
-            render_initial_check_card(ui, accent);
-            self.drivers_ok = verify_virtual_drivers();
+        match self.stage {
+            SetupStage::InitialCheck => {
+                render_initial_check_card(ui, accent);
+                self.drivers_ok = verify_virtual_drivers();
 
-            if self.drivers_ok {
+                if self.drivers_ok {
+                    toasts.push(
+                        ctx,
+                        ToastKind::Success,
+                        "Virtual audio drivers are active and ready",
+                        3.0,
+                    );
+                    self.stage = SetupStage::Done(DriverSetupOutcome::ReadyToProceed);
+                    return Some(DriverSetupOutcome::ReadyToProceed);
+                }
+
                 toasts.push(
                     ctx,
-                    ToastKind::Success,
-                    "Virtual audio drivers are active and ready",
+                    ToastKind::Warning,
+                    "Virtual audio devices appear to be hidden or disabled",
                     3.0,
                 );
-                self.stage = SetupStage::Done(DriverSetupOutcome::ReadyToProceed);
-                return Some(DriverSetupOutcome::ReadyToProceed);
+
+                if manage_device_lifecycle {
+                    self.op_task.start(true, Duration::from_secs(4));
+                    self.stage = SetupStage::WaitingForEnable;
+                    ctx.request_repaint();
+                } else {
+                    self.stage = SetupStage::UacPrompt;
+                }
             }
-
-            toasts.push(
-                ctx,
-                ToastKind::Warning,
-                "Virtual audio devices appear to be hidden or disabled",
-                3.0,
-            );
-
-            if manage_device_lifecycle {
-                self.op_task.start(true, Duration::from_secs(4));
-                self.stage = SetupStage::WaitingForEnable;
-                ctx.request_repaint();
-            } else {
-                self.stage = SetupStage::UacPrompt;
-            }
-        }
-
-        match self.stage {
             SetupStage::WaitingForEnable => {
                 render_status_frame(
                     ui,
@@ -149,7 +148,9 @@ impl VirtualDriverSetup {
                     accent,
                     "Virtual Audio Warning",
                     "Virtual Audio Cable Not Detected",
-                    "The master routing output ('CABLE Input') requires VB-Cable and Voicemeeter to function properly.\n\nDo you still want to attempt starting the engine anyway?",
+                    "The master routing output ('CABLE Input') requires VB-Cable and Voicemeeter to function properly.
+                    \nIf not installed, please download both VoiceMeeter Banana and VB-Cable Below.
+                    \nDo you still want to attempt starting the engine anyway?",
                     Some("https://vb-audio.com/Cable/"),
                     Some("Open VB-Cable Download Page"),
                     "Start Anyway",
@@ -166,7 +167,7 @@ impl VirtualDriverSetup {
                 }
             }
 
-            SetupStage::InitialCheck | SetupStage::Done(_) => {}
+            SetupStage::Done(_) => {}
         }
 
         None

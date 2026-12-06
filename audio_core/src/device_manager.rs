@@ -91,7 +91,7 @@ impl DeviceOpTask {
 /// Enables or disables all Voicemeeter and VB-Cable PnP audio devices globally.
 /// Triggers a single UAC elevation prompt via PowerShell with a visible window.
 pub fn set_voicemeeter_devices_enabled(enable: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let action_desc = if enable { "enabling" } else { "disabling" };
+    let action_desc = if enable { "enable" } else { "disable" };
 
     // When disabling, we must first force-stop any running Voicemeeter background processes 
     // that hold exclusive handles on the audio endpoints, otherwise Windows blocks PnP disabling.

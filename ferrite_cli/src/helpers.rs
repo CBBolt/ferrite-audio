@@ -1,7 +1,7 @@
 use crate::colors::*;
 
 pub fn print_help() {
-    println!("\n{CYAN}{BOLD}=== Ferrite CLI Commands ==={RESET}");
+    println!("\n{ORANGE}{BOLD}=== Ferrite CLI Commands ==={RESET}");
     println!("  {BOLD}help{RESET}                                    Show this menu");
     println!("  {BOLD}engine <start|stop>{RESET}                     Start / Stop audio engine");
     println!("  {BOLD}engine help{RESET}                             Show engine help menu");

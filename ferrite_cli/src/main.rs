@@ -56,7 +56,7 @@ impl CLIState {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("{CYAN}{BOLD}=== Ferrite Audio Engine Controller (CLI) ==={RESET}");
+    println!("{ORANGE}{BOLD}=== Ferrite Audio Engine Controller (CLI) ==={RESET}");
 
     println!("Checking virtual audio drivers (VB-Cable / Voicemeeter)...");
     let mut drivers_found = verify_virtual_drivers();
@@ -80,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if !drivers_found {
-        println!("\n{YELLOW}⚠️ VB-Cable / Voicemeeter not detected ('CABLE Input' may be unavailable)\nIf not installed, please download and install here https://vb-audio.com/Cable/.{RESET}");
+        println!("\n{YELLOW}⚠️ VB-Cable / Voicemeeter not detected ('CABLE Input' may be unavailable)\n\nIf not installed, please download and install both VoiceMeeter Bannana and VB-Cable here [https://vb-audio.com/Cable/].{RESET}");
         print!("Continue starting the engine anyway? (y/n): ");
         io::stdout().flush()?;
 
@@ -103,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let stdin = io::stdin();
     loop {
-        print!("{CYAN}{BOLD}ferrite-cli>{RESET} ");
+        print!("{ORANGE}{BOLD}ferrite-cli>{RESET} ");
         io::stdout().flush()?;
 
         let mut input = String::new();
