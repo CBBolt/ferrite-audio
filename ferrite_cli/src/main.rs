@@ -56,7 +56,7 @@ impl CLIState {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("{ORANGE}{BOLD}=== Ferrite Audio Engine Controller (CLI) ==={RESET}");
+    println!("{ORANGE}{BOLD}=== Ferrite Audio Engine Controller [V1.0.0] ==={RESET}");
 
     println!("Checking virtual audio drivers (VB-Cable / Voicemeeter)...");
     let mut drivers_found = verify_virtual_drivers();

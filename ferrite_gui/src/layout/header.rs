@@ -22,6 +22,11 @@ pub fn render_top_bar(
             .tint(accent);
 
         ui.add(ferrite_image);
+        ui.label(
+                egui::RichText::new("V1.0.0")
+                    .size(10.0)
+                    .color(accent),
+            );
         ui.add_space(20.0);
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

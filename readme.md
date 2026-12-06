@@ -1,11 +1,4 @@
-<div style="display: flex; align-content: center;justify-content: space-evenly">
-<img src="ferrite_gui/assets/icon.png" alt="Ferrite Logo"
-width="75" height="75">
-
-<img src="ferrite_gui/assets/ferrite.svg" alt="Ferrite Logo"
-width="300">
-</div>
-<div style="background: #D18017; height: 2px; border-radius: 5px"></div>
+![Ferrite Logo](/ferrite_gui/assets/ferrite.svg)
 
 ## Ferrite Audio Engine
 
