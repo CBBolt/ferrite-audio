@@ -333,3 +333,30 @@ pub fn mic_cable_notice_frame(ui: &mut egui::Ui, accent: egui::Color32) {
 
     response.on_hover_text("Set your app/system mic input to Cable Output to use the Audio Mixer.");
 }
+
+pub fn bluetooth_mic_frame(ui: &mut egui::Ui, accent: egui::Color32) {
+    let theme = app_theme(ui.ctx());
+
+    egui::Frame::default()
+        .fill(theme.card_fill)
+        .rounding(6.0)
+        .stroke(egui::Stroke::new(1.5_f32, accent))
+        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+
+                let mic_icon = egui::Image::new(egui::include_image!("../../assets/microphone.svg"))
+                    .tint(accent)
+                    .max_size(egui::vec2(14.0, 14.0));
+                ui.add(mic_icon);
+
+                ui.label(
+                    egui::RichText::new("Bluetooth Mic Not Supported At This Time!")
+                        .size(12.0)
+                        .color(accent)
+                        .strong(),
+                );
+            });
+        });
+}

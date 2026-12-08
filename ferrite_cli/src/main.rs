@@ -161,6 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
 
                         println!("\n{BOLD}--- Audio Device Setup ---{RESET}");
+                        println!("{YELLOW}- Bluetooth mic not supported at this time! -{RESET}");
 
                         let mic_name = select_device_interactive(
                             "Select Microphone input device",

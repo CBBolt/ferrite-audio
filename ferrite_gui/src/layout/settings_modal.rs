@@ -1,4 +1,4 @@
-use crate::ui::{horizontal_line, icon_button, icon_toggle_button};
+use crate::ui::{horizontal_line, icon_button, icon_toggle_button, bluetooth_mic_frame};
 
 pub fn render_settings_modal(
     ctx: &egui::Context,
@@ -64,6 +64,8 @@ pub fn render_settings_modal(
                         let _response = ui.radio_value(selected_input, dev.clone(), dev.clone());
                     }
                 });
+
+            bluetooth_mic_frame(ui, accent);
 
             ui.add_space(15.0);
 

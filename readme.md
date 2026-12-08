@@ -8,6 +8,8 @@ _Note: Please install VoiceMeeter Banana and VB Cable before running. Instructio
 
 > VoiceMeeter / VB Cable are just installed for routing, the actual app that comes with VoiceMeeter is not needed.
 
+> __Bluetooth devices are not supported at this time. Please use wired mics for best quality__
+
 ---
 
 The foundation of this app uses VoiceMeeter and VB virtual audio cables to route & capture audio from apps or the whole computer. Windows does routing within the Volume Mixer and that is used to capture / send audio through different cables. This app leverages that by capturing audio and then routing it through VB Cable (VB CABLE Input / Output). 
