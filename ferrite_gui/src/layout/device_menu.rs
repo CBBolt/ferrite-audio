@@ -1,10 +1,20 @@
 use std::time::Duration;
 
-use audio_core::{verify_virtual_drivers, virtual_driver_state, DeviceOpTask, VirtualDriverState};
+use audio_core::{
+    verify_virtual_drivers, virtual_audio_status, DeviceOpTask, VirtualAudioStatus, VirtualProduct,
+};
+use crate::ui::{ToastManager, ToastKind};
 
 /// Upper bound on waiting for endpoints after enabling; finishes early once they appear.
 const ENABLE_TIMEOUT: Duration = Duration::from_secs(15);
-use crate::ui::{ToastManager, ToastKind};
+
+const VB_CABLE_URL: &str = "https://vb-audio.com/Cable/";
+const VOICEMEETER_URL: &str = "https://vb-audio.com/Voicemeeter/banana.htm";
+
+/// "VB-Cable and Voicemeeter" / "VB-Cable" style list for messages.
+fn product_list(products: &[VirtualProduct]) -> String {
+    products.iter().map(|p| p.name()).collect::<Vec<_>>().join(" and ")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverSetupOutcome {
@@ -23,7 +33,8 @@ enum SetupStage {
 
 pub struct VirtualDriverSetup {
     stage: SetupStage,
-    drivers_ok: bool,
+    /// Per-product state from the last detailed check (None while everything is ready).
+    status: Option<VirtualAudioStatus>,
     op_task: DeviceOpTask,
 }
 
@@ -31,7 +42,7 @@ impl Default for VirtualDriverSetup {
     fn default() -> Self {
         Self {
             stage: SetupStage::InitialCheck,
-            drivers_ok: false,
+            status: None,
             op_task: DeviceOpTask::default(),
         }
     }
@@ -57,25 +68,30 @@ impl VirtualDriverSetup {
         match self.stage {
             SetupStage::InitialCheck => {
                 render_initial_check_card(ui, accent);
-                self.drivers_ok = verify_virtual_drivers();
 
-                if self.drivers_ok {
+                // Fast path: both VB-Cable and Voicemeeter devices are already visible.
+                if verify_virtual_drivers() {
                     toasts.push(
                         ctx,
                         ToastKind::Success,
-                        "Virtual audio drivers are active and ready",
+                        "VB-Cable and Voicemeeter are active and ready",
                         3.0,
                     );
                     self.stage = SetupStage::Done(DriverSetupOutcome::ReadyToProceed);
                     return Some(DriverSetupOutcome::ReadyToProceed);
                 }
 
-                // Distinguish "not installed" (nothing to enable) from "disabled".
-                if virtual_driver_state() == VirtualDriverState::NotInstalled {
+                // Work out per product what is wrong.
+                let status = virtual_audio_status();
+                self.status = Some(status);
+                let to_enable = status.needs_enable();
+
+                if to_enable.is_empty() {
+                    // Nothing an enable can fix: one or both products aren't installed.
                     toasts.push(
                         ctx,
                         ToastKind::Warning,
-                        "VB-Cable / Voicemeeter are not installed",
+                        format!("{} not installed", product_list(&status.not_installed())),
                         5.0,
                     );
                     self.stage = SetupStage::MissingDriverPrompt;
@@ -85,7 +101,7 @@ impl VirtualDriverSetup {
                 toasts.push(
                     ctx,
                     ToastKind::Warning,
-                    "Virtual audio devices appear to be hidden or disabled",
+                    format!("{} disabled", product_list(&to_enable)),
                     3.0,
                 );
 
@@ -103,7 +119,7 @@ impl VirtualDriverSetup {
                     accent,
                     "Audio Setup",
                     "Enabling Virtual Audio Devices",
-                    "Completing UAC / PnP setup and waiting for Windows audio endpoints...",
+                    "Enabling VB-Cable and Voicemeeter and waiting for their audio devices...",
                 );
 
                 if let Some(res) = self.op_task.poll() {
@@ -116,17 +132,17 @@ impl VirtualDriverSetup {
                         );
                     }
 
-                    self.drivers_ok = verify_virtual_drivers();
-                    if self.drivers_ok {
+                    if verify_virtual_drivers() {
                         toasts.push(
                             ctx,
                             ToastKind::Success,
-                            "Virtual audio drivers are active and ready",
+                            "VB-Cable and Voicemeeter are active and ready",
                             3.0,
                         );
                         self.stage = SetupStage::Done(DriverSetupOutcome::ReadyToProceed);
                         return Some(DriverSetupOutcome::ReadyToProceed);
                     } else {
+                        self.status = Some(virtual_audio_status());
                         self.stage = SetupStage::MissingDriverPrompt;
                     }
                 }
@@ -135,12 +151,19 @@ impl VirtualDriverSetup {
             }
 
             SetupStage::UacPrompt => {
+                let disabled = self
+                    .status
+                    .map(|s| product_list(&s.needs_enable()))
+                    .unwrap_or_else(|| "Virtual audio devices".to_string());
+                let body = format!(
+                    "{disabled} appear to be disabled.\n\nWould you like to request administrator access (UAC) to enable them?"
+                );
                 if let Some(wants_admin) = render_inline_prompt(
                     ui,
                     accent,
                     "Audio Setup",
-                    "Virtual Audio Drivers Disabled",
-                    "Virtual audio devices appear to be hidden or disabled.\n\nWould you like to request administrator access (UAC) to enable them?",
+                    "Virtual Audio Devices Disabled",
+                    &body,
                     None,
                     None,
                     "Request Admin (Yes)",
@@ -158,16 +181,32 @@ impl VirtualDriverSetup {
             }
 
             SetupStage::MissingDriverPrompt => {
+                let status = self.status.unwrap_or_else(VirtualAudioStatus::unknown);
+                let missing = status.not_installed();
+                let body = format!(
+                    "Ferrite needs both VB-Cable (master output 'CABLE Input') and Voicemeeter (aux channel capture).\n\n{}\n\n{}Do you still want to attempt starting the engine anyway?",
+                    status.describe().join("\n"),
+                    if missing.is_empty() {
+                        String::new()
+                    } else {
+                        format!("Please install {} using the link below.\n\n", product_list(&missing))
+                    },
+                );
+                // Link to whichever product is missing (VB-Cable first, as it is the master output).
+                let (url, link_label) = if missing.first() == Some(&VirtualProduct::Voicemeeter) {
+                    (VOICEMEETER_URL, "Open Voicemeeter Download Page")
+                } else {
+                    (VB_CABLE_URL, "Open VB-Cable Download Page")
+                };
+
                 if let Some(start_anyway) = render_inline_prompt(
                     ui,
                     accent,
                     "Virtual Audio Warning",
-                    "Virtual Audio Cable Not Detected",
-                    "The master routing output ('CABLE Input') requires VB-Cable and Voicemeeter to function properly.
-                    \nIf not installed, please download both VoiceMeeter Banana and VB-Cable Below.
-                    \nDo you still want to attempt starting the engine anyway?",
-                    Some("https://vb-audio.com/Cable/"),
-                    Some("Open VB-Cable Download Page"),
+                    "Virtual Audio Devices Not Ready",
+                    &body,
+                    Some(url),
+                    Some(link_label),
                     "Start Anyway",
                     "Exit Setup",
                 ) {

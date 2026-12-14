@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use audio_core::{
     load_config, save_config, list_saved_configs, set_voicemeeter_devices_enabled,
-    verify_virtual_drivers, virtual_driver_state, wait_for_virtual_drivers, VirtualDriverState,
+    verify_virtual_drivers, virtual_audio_status, wait_for_virtual_drivers, VirtualProduct,
     AudioEngine, BitcrusherEffect, ChorusEffect, DelayEffect,
     DistortionEffect, GainEffect, HighPassFilter, LimiterEffect, LowPassFilter,
     NoiseGateEffect, RingModulator, TremoloEffect, VarispeedEffect,
-    MIN_AUX_CHANNELS,
+    MIN_AUX_CHANNELS, open_win11_volume_mixer,
 };
 
 use utils::{
@@ -56,33 +56,55 @@ impl CLIState {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("{ORANGE}{BOLD}=== Ferrite Audio Engine Controller [V1.0.1] ==={RESET}");
+    println!("{ORANGE}{BOLD}=== Ferrite Audio Engine Controller [V1.0.2] ==={RESET}");
 
     println!("Checking virtual audio drivers (VB-Cable / Voicemeeter)...");
+    // Both VB-Cable and Voicemeeter must be usable; check each separately.
     let mut drivers_found = verify_virtual_drivers();
 
-    // Only offer to enable when the drivers are installed; otherwise skip straight to the install hint.
-    if !drivers_found && virtual_driver_state() != VirtualDriverState::NotInstalled {
-        println!("{YELLOW}⚠️ Virtual audio devices appear hidden or disabled.{RESET}");
-        print!("Enable them now (UAC prompt may appear)? (y/n): ");
-        io::stdout().flush()?;
+    if !drivers_found {
+        let status = virtual_audio_status();
+        for line in status.describe() {
+            println!("  - {line}");
+        }
 
-        let mut choice = String::new();
-        io::stdin().read_line(&mut choice)?;
-        if choice.trim().eq_ignore_ascii_case("y") {
-            println!("Requesting administrator access to enable virtual audio devices...");
-            if let Err(e) = set_voicemeeter_devices_enabled(true) {
-                eprintln!("{RED}❌ Failed to enable virtual devices: {e}{RESET}");
-            } else {
-                println!("Waiting for Windows audio endpoints...");
+        // Only offer to enable products that are installed but turned off.
+        let to_enable = status.needs_enable();
+        if !to_enable.is_empty() {
+            let names: Vec<&str> = to_enable.iter().map(|p| p.name()).collect();
+            println!("{YELLOW}⚠️ {} disabled.{RESET}", names.join(" and "));
+            print!("Enable now (UAC prompt may appear)? (y/n): ");
+            io::stdout().flush()?;
+
+            let mut choice = String::new();
+            io::stdin().read_line(&mut choice)?;
+            if choice.trim().eq_ignore_ascii_case("y") {
+                println!("Requesting administrator access to enable virtual audio devices...");
+                if let Err(e) = set_voicemeeter_devices_enabled(true) {
+                    eprintln!("{RED}❌ Failed to enable virtual devices: {e}{RESET}");
+                } else {
+                    println!("Waiting for Windows audio endpoints...");
+                    // Returns as soon as every installed product's devices appear.
+                    wait_for_virtual_drivers(Duration::from_secs(15));
+                }
+                drivers_found = verify_virtual_drivers();
             }
-            // Returns as soon as the endpoints appear.
-            drivers_found = wait_for_virtual_drivers(Duration::from_secs(15));
         }
     }
 
     if !drivers_found {
-        println!("\n{YELLOW}⚠️ VB-Cable / Voicemeeter not detected ('CABLE Input' may be unavailable)\n\nIf not installed, please download and install both VoiceMeeter Bannana and VB-Cable here [https://vb-audio.com/Cable/].{RESET}");
+        let status = virtual_audio_status();
+        println!("\n{YELLOW}⚠️ VB-Cable and Voicemeeter are both required:{RESET}");
+        for line in status.describe() {
+            println!("  - {line}");
+        }
+        for product in status.not_installed() {
+            let url = match product {
+                VirtualProduct::VbCable => "https://vb-audio.com/Cable/",
+                VirtualProduct::Voicemeeter => "https://vb-audio.com/Voicemeeter/banana.htm",
+            };
+            println!("{YELLOW}Install {}: {url}{RESET}", product.name());
+        }
         print!("Continue starting the engine anyway? (y/n): ");
         io::stdout().flush()?;
 
@@ -93,7 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     } else {
-        println!("{GREEN}✅ Virtual audio drivers ready.{RESET}");
+        println!("{GREEN}✅ VB-Cable and Voicemeeter ready.{RESET}");
     }
 
     let mut state = CLIState {
@@ -144,6 +166,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             "help" => print_help(),
+
+            "volume-mixer" => {
+                open_win11_volume_mixer();
+                println!("Opening the Windows Volume Mixer. Set each app's output to a virtual cable (e.g. CABLE Input) to capture it on an aux channel.");
+            }
 
             "engine" => {
                 let subcmd = parts.get(1).map(|s| s.to_ascii_lowercase());

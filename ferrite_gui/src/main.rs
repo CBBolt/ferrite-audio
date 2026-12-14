@@ -400,7 +400,7 @@ impl eframe::App for AudioApp {
                             ui.strong("Disabling virtual audio devices...");
                         });
                         ui.add_space(8.0);
-                        ui.label("Stopping audio engine and cleaning up PnP endpoints.");
+                        ui.label("Stopping audio engine and hiding VB-Cable / Voicemeeter devices.");
                     });
 
                 if let Some(res) = self.close_op_task.poll() {

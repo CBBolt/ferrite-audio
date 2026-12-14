@@ -7,6 +7,7 @@ pub fn print_help() {
     println!("  {BOLD}engine help{RESET}                             Show engine help menu");
     println!("  {BOLD}fx help{RESET}                                 Show effects help menu");
     println!("  {BOLD}presets help{RESET}                            Show presets help menu");
+    println!("  {BOLD}volume-mixer{RESET}                            Open the Windows Volume Mixer to route app audio");
     println!("  {BOLD}exit / quit{RESET}                             Stop engine and exit");
     println!("  {BOLD}exit / quit <disable>{RESET}                   Stop engine, exit, and disable voicemeeter and VB Cable devices\n");
 }
