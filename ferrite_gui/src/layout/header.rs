@@ -23,7 +23,7 @@ pub fn render_top_bar(
 
         ui.add(ferrite_image);
         ui.label(
-                egui::RichText::new("V1.0.0")
+                egui::RichText::new("V1.0.1")
                     .size(10.0)
                     .color(accent),
             );

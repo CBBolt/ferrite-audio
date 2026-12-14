@@ -340,14 +340,6 @@ pub fn dummy_channel_strip_ui(
 
                     // 3. Gain dial, Mute button, and Master / Monitor routing toggles
                     ui.horizontal(|ui| {
-                        // let _ = rotary_dial(
-                        //     ui,
-                        //     &mut state.volume,
-                        //     0.0..=2.0,
-                        //     None,
-                        //     Some(state.accent),
-                        // );
-
                         ui.vertical(|ui| {
                             let dial_resp = rotary_dial(ui, &mut state.volume, 0.0..=2.0, None, Some(state.accent));
                             

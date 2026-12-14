@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "audio_core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -1329,9 +1329,8 @@ dependencies = [
 
 [[package]]
 name = "ferrite_cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
- "anyhow",
  "audio_core",
  "cpal",
  "inquire",
@@ -1339,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite_gui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "audio_core",

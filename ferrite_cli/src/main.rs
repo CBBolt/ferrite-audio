@@ -5,12 +5,12 @@ mod helpers;
 use std::io::{self, Write};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Duration;
 
 use audio_core::{
     load_config, save_config, list_saved_configs, set_voicemeeter_devices_enabled,
-    verify_virtual_drivers, AudioEngine, BitcrusherEffect, ChorusEffect, DelayEffect,
+    verify_virtual_drivers, virtual_driver_state, wait_for_virtual_drivers, VirtualDriverState,
+    AudioEngine, BitcrusherEffect, ChorusEffect, DelayEffect,
     DistortionEffect, GainEffect, HighPassFilter, LimiterEffect, LowPassFilter,
     NoiseGateEffect, RingModulator, TremoloEffect, VarispeedEffect,
     MIN_AUX_CHANNELS,
@@ -56,12 +56,13 @@ impl CLIState {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("{ORANGE}{BOLD}=== Ferrite Audio Engine Controller [V1.0.0] ==={RESET}");
+    println!("{ORANGE}{BOLD}=== Ferrite Audio Engine Controller [V1.0.1] ==={RESET}");
 
     println!("Checking virtual audio drivers (VB-Cable / Voicemeeter)...");
     let mut drivers_found = verify_virtual_drivers();
 
-    if !drivers_found {
+    // Only offer to enable when the drivers are installed; otherwise skip straight to the install hint.
+    if !drivers_found && virtual_driver_state() != VirtualDriverState::NotInstalled {
         println!("{YELLOW}⚠️ Virtual audio devices appear hidden or disabled.{RESET}");
         print!("Enable them now (UAC prompt may appear)? (y/n): ");
         io::stdout().flush()?;
@@ -69,13 +70,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut choice = String::new();
         io::stdin().read_line(&mut choice)?;
         if choice.trim().eq_ignore_ascii_case("y") {
+            println!("Requesting administrator access to enable virtual audio devices...");
             if let Err(e) = set_voicemeeter_devices_enabled(true) {
                 eprintln!("{RED}❌ Failed to enable virtual devices: {e}{RESET}");
             } else {
                 println!("Waiting for Windows audio endpoints...");
-                thread::sleep(Duration::from_secs(4));
             }
-            drivers_found = verify_virtual_drivers();
+            // Returns as soon as the endpoints appear.
+            drivers_found = wait_for_virtual_drivers(Duration::from_secs(15));
         }
     }
 
@@ -161,7 +163,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
 
                         println!("\n{BOLD}--- Audio Device Setup ---{RESET}");
-                        println!("{YELLOW}- Bluetooth mic not supported at this time! -{RESET}");
 
                         let mic_name = select_device_interactive(
                             "Select Microphone input device",

@@ -2,7 +2,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::effects::EffectConfig;
 
@@ -200,28 +200,6 @@ pub fn delete_config(path: impl AsRef<Path>) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Updates `config.name` and writes to `<new_stem>.json`.
-/// If renamed to a different file path, removes the old config file after saving.
-pub fn save_config_as(
-    old_path: Option<&Path>,
-    raw_new_name: &str,
-    config: &EngineConfig,
-) -> Result<(String, PathBuf), anyhow::Error> {
-    let (new_stem, new_path) = config_file_path_for_name(raw_new_name)?;
-
-    let mut updated = config.clone();
-    updated.name = new_stem.clone();
-    save_config(&new_path, &updated)?;
-
-    if let Some(old) = old_path {
-        if old != new_path && old.exists() {
-            let _ = fs::remove_file(old);
-        }
-    }
-
-    Ok((new_stem, new_path))
-}
-
 /// Returns the application config directory and ensures it exists.
 pub fn app_config_dir() -> PathBuf {
     if let Some(proj_dirs) = ProjectDirs::from("dev", "FerriteStudio", "FerriteStudio") {
@@ -390,18 +368,4 @@ pub fn config_file_path_for_name(raw_name: &str) -> Result<(String, PathBuf), Co
     let stem = sanitize_config_name(raw_name)?;
     let path = app_config_path(&format!("{stem}.json"));
     Ok((stem, path))
-}
-
-/// Builds `<base_dir>/<sanitized_stem>.json` and verifies it stays a single normal file component.
-pub fn config_file_path(base_dir: &Path, raw_name: &str) -> Result<(String, PathBuf), ConfigNameError> {
-    let stem = sanitize_config_name(raw_name)?;
-    let file_name = format!("{stem}.json");
-    let candidate = base_dir.join(&file_name);
-
-    match candidate.file_name() {
-        Some(_) if matches!(Path::new(&file_name).components().next(), Some(Component::Normal(_))) => {
-            Ok((stem, candidate))
-        }
-        _ => Err(ConfigNameError::Empty),
-    }
 }

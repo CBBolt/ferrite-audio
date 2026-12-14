@@ -34,23 +34,6 @@ impl UiSettings {
     pub fn normalize(&mut self) {
         // `[u8; 3]` is already bounded to 0..=255 per channel; keep hook for future fields.
     }
-
-    pub fn accent_hex(&self) -> String {
-        let [r, g, b] = self.accent_color;
-        format!("#{r:02X}{g:02X}{b:02X}")
-    }
-
-    pub fn set_accent_hex(&mut self, hex: &str) -> Result<(), &'static str> {
-        let trimmed = hex.trim().trim_start_matches('#');
-        if trimmed.len() != 6 {
-            return Err("Accent hex color must be 6 hex digits (RRGGBB).");
-        }
-        let r = u8::from_str_radix(&trimmed[0..2], 16).map_err(|_| "Invalid red byte.")?;
-        let g = u8::from_str_radix(&trimmed[2..4], 16).map_err(|_| "Invalid green byte.")?;
-        let b = u8::from_str_radix(&trimmed[4..6], 16).map_err(|_| "Invalid blue byte.")?;
-        self.accent_color = [r, g, b];
-        Ok(())
-    }
 }
 
 pub fn ui_settings_path() -> PathBuf {

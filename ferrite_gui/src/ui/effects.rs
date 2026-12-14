@@ -73,7 +73,7 @@ pub fn effect_rack_ui(
                     Clear,
                 }
                 let mut pending_action: Option<RackAction> = None;
-                let mut edited_effect: Option<(usize, Box<dyn AudioEffect>)> = None;
+                let mut edited_effect: Option<(usize, audio_core::EffectConfig)> = None;
 
                 // 1. Render Scroll Area & UI controls
                 egui::ScrollArea::vertical()
@@ -198,7 +198,7 @@ pub fn effect_rack_ui(
                                                 }
 
                                                 if changed {
-                                                    edited_effect = Some((fx_idx, fx_cfg.into_effect()));
+                                                    edited_effect = Some((fx_idx, fx_cfg));
                                                 }
 
                                                 ui.add_space(4.0);
@@ -385,8 +385,8 @@ pub fn effect_rack_ui(
                         }
                     }
 
-                    if let Some((fx_idx, updated_fx)) = edited_effect {
-                        let _ = strip.replace_effect(fx_idx, updated_fx);
+                    if let Some((fx_idx, updated_cfg)) = edited_effect {
+                        let _ = strip.set_effect_config(fx_idx, &updated_cfg);
                     }
 
                     if let Some(action) = pending_action {

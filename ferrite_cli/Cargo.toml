@@ -1,10 +1,9 @@
 [package]
 name = "ferrite_cli"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 
 [dependencies]
 audio_core = { path = "../audio_core" }
 cpal = "0.15.3"
-anyhow = "1.0"
 inquire = "0.7"

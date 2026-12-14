@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use audio_core::{verify_virtual_drivers, DeviceOpTask};
+use audio_core::{verify_virtual_drivers, virtual_driver_state, DeviceOpTask, VirtualDriverState};
+
+/// Upper bound on waiting for endpoints after enabling; finishes early once they appear.
+const ENABLE_TIMEOUT: Duration = Duration::from_secs(15);
 use crate::ui::{ToastManager, ToastKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,18 @@ impl VirtualDriverSetup {
                     return Some(DriverSetupOutcome::ReadyToProceed);
                 }
 
+                // Distinguish "not installed" (nothing to enable) from "disabled".
+                if virtual_driver_state() == VirtualDriverState::NotInstalled {
+                    toasts.push(
+                        ctx,
+                        ToastKind::Warning,
+                        "VB-Cable / Voicemeeter are not installed",
+                        5.0,
+                    );
+                    self.stage = SetupStage::MissingDriverPrompt;
+                    return None;
+                }
+
                 toasts.push(
                     ctx,
                     ToastKind::Warning,
@@ -75,7 +90,7 @@ impl VirtualDriverSetup {
                 );
 
                 if manage_device_lifecycle {
-                    self.op_task.start(true, Duration::from_secs(4));
+                    self.op_task.start(true, ENABLE_TIMEOUT);
                     self.stage = SetupStage::WaitingForEnable;
                     ctx.request_repaint();
                 } else {
@@ -97,7 +112,7 @@ impl VirtualDriverSetup {
                             ctx,
                             ToastKind::Error,
                             format!("Failed to enable devices: {e}"),
-                            3.0,
+                            6.0,
                         );
                     }
 
@@ -132,7 +147,7 @@ impl VirtualDriverSetup {
                     "Skip (No)",
                 ) {
                     if wants_admin {
-                        self.op_task.start(true, Duration::from_secs(4));
+                        self.op_task.start(true, ENABLE_TIMEOUT);
                         self.stage = SetupStage::WaitingForEnable;
                         ctx.request_repaint();
                     } else {
@@ -164,6 +179,18 @@ impl VirtualDriverSetup {
                         self.stage = SetupStage::Done(DriverSetupOutcome::ExitRequested);
                         return Some(DriverSetupOutcome::ExitRequested);
                     }
+                }
+
+                // Lets the user retry after installing or enabling the drivers,
+                // without restarting the app.
+                ui.add_space(8.0);
+                if ui
+                    .button("Check Again")
+                    .on_hover_text("Re-detect VB-Cable / Voicemeeter (e.g. after installing them)")
+                    .clicked()
+                {
+                    self.reset();
+                    ctx.request_repaint();
                 }
             }
 
