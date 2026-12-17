@@ -260,7 +260,7 @@ pub fn audio_meter(
         }
 
         // Outer border frame uses the passed-in border_color
-        painter.rect_stroke(rect, 3.0, egui::Stroke::new(2.0_f32, border_color));
+        painter.rect_stroke(rect.shrink(1.0), 3.0, egui::Stroke::new(1.5_f32, border_color));
     }
 }
 

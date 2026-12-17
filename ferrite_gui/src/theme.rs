@@ -16,6 +16,8 @@ pub struct AppTheme {
     pub text_muted: egui::Color32,
     pub icon_default: egui::Color32,
     pub icon_hover: egui::Color32,
+    /// Outline for cards, popups and frames.
+    pub border: egui::Color32,
 }
 
 impl AppTheme {
@@ -29,6 +31,7 @@ impl AppTheme {
             text_muted: egui::Color32::from_rgb(161, 161, 170),     // Zinc 400
             icon_default: egui::Color32::from_rgb(161, 161, 170),
             icon_hover: egui::Color32::from_rgb(244, 244, 245),
+            border: egui::Color32::from_rgb(63, 63, 70),
         }
     }
 
@@ -42,6 +45,7 @@ impl AppTheme {
             text_muted: egui::Color32::from_rgb(113, 113, 122),      // Zinc 500
             icon_default: egui::Color32::from_rgb(82, 82, 91),       // Zinc 600
             icon_hover: egui::Color32::from_rgb(24, 24, 27),         // Zinc 900
+            border: egui::Color32::from_rgb(190, 190, 197),
         }
     }
 

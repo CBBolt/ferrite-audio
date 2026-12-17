@@ -1,142 +1,124 @@
-use std::sync::{Mutex, Arc};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
-use audio_core::{AudioEngine, AtomicF32};
-use crate::ui::{rotary_dial, audio_meter, icon_toggle_button};
-use crate::UiSettings;
+use audio_core::{AtomicF32, AudioEngine};
+
 use crate::theme::app_theme;
+use crate::ui::{audio_meter, icon_toggle_button, rotary_dial};
 
+/// Master / Monitor controls pinned to the bottom of the window.
 pub fn render_bottom_tray(
-    ui: &mut egui::Ui,
+    ctx: &egui::Context,
     show_tray: &mut bool,
-    engine: Option<&std::sync::Arc<std::sync::Mutex<AudioEngine>>>,
+    engine: &Arc<Mutex<AudioEngine>>,
+    monitor_device: &str,
     master_meter_state: &mut (f32, f32),
     monitor_meter_state: &mut (f32, f32),
-    ui_settings: &UiSettings,
+    accent: egui::Color32,
 ) {
-    let [r, g, b] = ui_settings.accent_color;
-    let accent = egui::Color32::from_rgb(r, g, b);
+    let theme = app_theme(ctx);
+    let frame = egui::Frame::side_top_panel(&ctx.style())
+        .fill(theme.card_fill)
+        .inner_margin(egui::Margin::symmetric(10.0, 6.0));
 
-    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        ui.add_space(60.0);
-        let theme = app_theme(ui.ctx());
-
-        let frame = egui::Frame::default()
-            .fill(theme.card_fill.gamma_multiply(0.5))
-            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 75, 90)))
-            .rounding(8.0)
-            .inner_margin(egui::Margin::symmetric(8.0, 4.0));
-
-        frame.show(ui, |ui| {
-            if !*show_tray {
-                ui.set_max_width(80.0);
-            }
-
+    egui::TopBottomPanel::bottom("bottom_tray")
+        .frame(frame)
+        .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let left = Some(egui::Image::new(egui::include_image!("../../assets/angle-left.svg")));
+                let left = egui::Image::new(egui::include_image!("../../assets/angle-left.svg"));
                 let right = egui::Image::new(egui::include_image!("../../assets/angle-right.svg"));
-
-                let response = icon_toggle_button(
+                icon_toggle_button(
                     ui,
                     show_tray,
                     right,
-                    left,
+                    Some(left),
                     egui::vec2(24.0, 24.0),
                     6.0,
                     2.0,
                     Some(accent),
                     Some(accent),
                     None,
-                );
+                )
+                .on_hover_text(if *show_tray {
+                    "Hide Master / Monitor"
+                } else {
+                    "Show Master / Monitor"
+                });
 
-                let tooltip_text = if *show_tray { "Hide Tray" } else { "Show Tray" };
-                response.clone().on_hover_text(tooltip_text);
-
-                if *show_tray {
-                    ui.add_space(20.0);
-
-                    if let Some(engine_arc) = engine {
-                        if let Ok(eng) = engine_arc.lock() {
-                            ui.horizontal(|ui| {
-                                render_bus_control(
-                                    ui,
-                                    "Master",
-                                    &eng.master_volume,
-                                    &eng.master_out_consumer,
-                                    master_meter_state,
-                                    accent,
-                                    true,
-                                );
-
-                                ui.add_space(50.0);
-
-                                render_bus_control(
-                                    ui,
-                                    "Monitor",
-                                    &eng.monitor_volume,
-                                    &eng.monitor_out_consumer,
-                                    monitor_meter_state,
-                                    accent,
-                                    false
-                                );
-                            });
-                        }
-                    }
+                if !*show_tray {
+                    ui.label(
+                        egui::RichText::new("Master / Monitor")
+                            .size(11.0)
+                            .color(theme.text_muted),
+                    );
+                    return;
                 }
+
+                ui.add_space(10.0);
+                let Ok(eng) = engine.lock() else { return };
+                ui.columns(2, |cols| {
+                    render_bus_control(
+                        &mut cols[0],
+                        egui::Image::new(egui::include_image!("../../assets/out.svg")),
+                        "Master",
+                        "to CABLE Input",
+                        &eng.master_volume,
+                        &eng.master_out_consumer,
+                        master_meter_state,
+                        accent,
+                    );
+                    render_bus_control(
+                        &mut cols[1],
+                        egui::Image::new(egui::include_image!("../../assets/headphone.svg")),
+                        "Monitor",
+                        &format!("to {monitor_device}"),
+                        &eng.monitor_volume,
+                        &eng.monitor_out_consumer,
+                        monitor_meter_state,
+                        accent,
+                    );
+                });
             });
         });
-    });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_bus_control(
     ui: &mut egui::Ui,
+    image: egui::Image<'_>,
     label: &str,
+    destination: &str,
     volume_atomic: &Arc<AtomicF32>,
     meter_consumer: &Arc<Mutex<Option<ringbuf::HeapConsumer<f32>>>>,
     meter_state: &mut (f32, f32),
     accent: egui::Color32,
-    master: bool,
 ) {
-    ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            let image = if master 
-                { egui::Image::new(egui::include_image!("../../assets/out.svg")) }
-                else { egui::Image::new(egui::include_image!("../../assets/headphone.svg")) };
-
-            let tinted_image = image
-                .tint(accent)
-                .max_size(egui::vec2(16.0, 16.0));
-
-            ui.add(tinted_image);
-
-            ui.label(
-                egui::RichText::new(label)
+    let theme = app_theme(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.add(image.tint(accent).max_size(egui::vec2(16.0, 16.0)));
+        ui.label(
+            egui::RichText::new(label)
+                .size(13.0)
+                .strong()
+                .color(theme.text_primary),
+        );
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(destination)
                     .size(11.0)
-                    .color(ui.visuals().weak_text_color()),
-            );
-        });
+                    .color(theme.text_muted),
+            )
+            .truncate(),
+        )
+        .on_hover_text(destination);
+    });
 
-        ui.add_space(4.0);
-
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let mut vol = volume_atomic.load(std::sync::atomic::Ordering::Relaxed);
-
-                if rotary_dial(ui, &mut vol, 0.0..=2.0, None, Some(accent)).changed() {
-                    volume_atomic.store(vol, Ordering::Relaxed);
-                }
-
-                ui.add_space(10.0);
-
-                audio_meter(
-                    ui,
-                    meter_consumer,
-                    meter_state,
-                    egui::vec2(120.0, 16.0),
-                    false,
-                    accent,
-                );
-            });
-        });
+    ui.horizontal(|ui| {
+        let mut vol = volume_atomic.load(Ordering::Relaxed);
+        if rotary_dial(ui, &mut vol, 0.0..=2.0, None, Some(accent)).changed() {
+            volume_atomic.store(vol, Ordering::Relaxed);
+        }
+        let width = (ui.available_width() - 12.0).max(60.0);
+        audio_meter(ui, meter_consumer, meter_state, egui::vec2(width, 16.0), false, accent);
     });
 }

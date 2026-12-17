@@ -4,6 +4,7 @@ pub mod effects;
 pub mod elements;
 pub mod toast;
 pub mod help;
+pub mod icons;
 pub mod ui;
 
 pub use channel_ui::*;
@@ -12,4 +13,5 @@ pub use effects::*;
 pub use elements::*;
 pub use toast::*;
 pub use help::*;
+pub use icons::*;
 pub use ui::*;

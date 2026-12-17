@@ -1,5 +1,5 @@
 use crate::theme::{app_theme, is_dark, set_app_theme, ThemeMode};
-use crate::ui::{icon_button, icon_toggle_button, vertical_line, mic_cable_notice_frame};
+use crate::ui::{icon_button, icon_text_button, icon_toggle_button, mic_cable_hint, vertical_line};
 use audio_core::open_win11_volume_mixer;
 
 pub fn render_top_bar(
@@ -19,11 +19,12 @@ pub fn render_top_bar(
 
         let ferrite_image = 
             egui::Image::new(egui::include_image!("../../assets/ferrite.svg"))
+            .fit_to_exact_size(egui::vec2(500.0 / 3.0, 50.0))
             .tint(accent);
 
         ui.add(ferrite_image);
         ui.label(
-                egui::RichText::new("V1.0.2")
+                egui::RichText::new(concat!("V", env!("CARGO_PKG_VERSION")))
                     .size(10.0)
                     .color(accent),
             );
@@ -34,7 +35,7 @@ pub fn render_top_bar(
                 egui::Image::new(egui::include_image!("../../assets/question.svg"));
             let question_resp =
                 icon_button(ui, question_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
-            question_resp.clone().on_hover_text("Quick Help");
+            question_resp.clone().on_hover_text("Help");
 
             if question_resp.clicked() {
                 *show_help = true;
@@ -50,20 +51,20 @@ pub fn render_top_bar(
                 egui::Image::new(egui::include_image!("../../assets/gear.svg"));
             let gear_resp =
                 icon_button(ui, gear_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
-            gear_resp.clone().on_hover_text("Settings / Devices");
+            gear_resp.clone().on_hover_text("Settings");
 
             if gear_resp.clicked() {
                 *show_settings = true;
                 refresh_devices(); 
             }
 
-            let speaker_icon =
-                egui::Image::new(egui::include_image!("../../assets/speaker.svg"));
-            let speaker_resp =
-                icon_button(ui, speaker_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
-            speaker_resp.clone().on_hover_text("Win 11 Volume Mixer");
+            let mixer_icon =
+                egui::Image::new(egui::include_image!("../../assets/mixer.svg"));
+            let mixer_resp =
+                icon_button(ui, mixer_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
+            mixer_resp.clone().on_hover_text("Open Windows Volume Mixer");
 
-            if speaker_resp.clicked() {
+            if mixer_resp.clicked() {
                 open_win11_volume_mixer();
             }
 
@@ -87,9 +88,9 @@ pub fn render_top_bar(
             );
 
             let tooltip_text = if currently_dark {
-                "Light Mode"
+                "Switch to light mode"
             } else {
-                "Dark Mode"
+                "Switch to dark mode"
             };
             response.clone().on_hover_text(tooltip_text);
 
@@ -109,42 +110,38 @@ pub fn render_top_bar(
 
                 ui.add_space(5.0);
 
-                ui.horizontal(|ui| {
-                    let stop_icon =
-                        egui::Image::new(egui::include_image!("../../assets/stop.svg"));
-                    let stop_resp =
-                        icon_button(ui, stop_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
-                    stop_resp.clone().on_hover_text("Stop Engine");
+                // Laid out right to left
+                let stop_icon = egui::Image::new(egui::include_image!("../../assets/stop.svg"));
+                if icon_text_button(ui, stop_icon, "Stop Engine", Some(egui::Color32::from_rgb(185, 48, 48)))
+                    .on_hover_text("Stop all audio and return to the start screen")
+                    .clicked()
+                {
+                    stop_engine();
+                }
 
-                    if stop_resp.clicked() {
-                        stop_engine();
+                let save_as_icon = egui::Image::new(egui::include_image!("../../assets/save-new.svg"));
+                if icon_text_button(ui, save_as_icon, "Save As", None)
+                    .on_hover_text("Save this setup as a new config")
+                    .clicked()
+                {
+                    save_config();
+                }
+
+                if has_active_config {
+                    let save_icon = egui::Image::new(egui::include_image!("../../assets/save.svg"));
+                    if icon_text_button(ui, save_icon, "Save", None)
+                        .on_hover_text("Update the loaded config")
+                        .clicked()
+                    {
+                        update_config();
                     }
+                }
 
-                    let config_icon =
-                        egui::Image::new(egui::include_image!("../../assets/save-new.svg"));
-                    let config_resp =
-                        icon_button(ui, config_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
-                    config_resp.clone().on_hover_text("Save Config As...");
-
-                    if config_resp.clicked() {
-                        save_config();
-                    }
-
-                    if has_active_config {
-                        let update_icon =
-                            egui::Image::new(egui::include_image!("../../assets/save.svg"));
-                        let update_resp =
-                            icon_button(ui, update_icon, egui::vec2(24.0, 24.0), 4.0, 2.0, None);
-                        update_resp.clone().on_hover_text("Update Active Config");
-
-                        if update_resp.clicked() {
-                            update_config();
-                        }
-                    }
-
+                // Only when there is room for it next to the buttons
+                if ui.available_width() > 260.0 {
                     ui.add_space(10.0);
-                    mic_cable_notice_frame(ui, accent);
-                });
+                    mic_cable_hint(ui);
+                }
             }
         });
     });

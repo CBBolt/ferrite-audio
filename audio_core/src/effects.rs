@@ -76,7 +76,7 @@ impl EffectTypeSelection {
             Self::HighPass => "Cutoff: 0.70–0.90",
             Self::Delay => "Delay: 200–350 ms, Feedback: 0.30–0.45, Mix: 0.20–0.35",
             Self::Chorus => "Rate: 0.8–1.8 Hz, Depth: 3–6 ms, Mix: 0.25–0.40",
-            Self::Varispeed => "Speed: 0.85–1.15 (subtle) / 0.75 or 1.3 (stylized)",
+            Self::Varispeed => "Speed: 0.90–1.10 (subtle) / 0.80 or 1.25 (strongest)",
             Self::RingMod => "Frequency: 30–120 Hz (gritty) / 200–600 Hz (metallic)",
             Self::Bitcrusher => "Bits: 6–10, Downsample: 2–6",
             Self::Tremolo => "Rate: 3–6 Hz, Depth: 0.40–0.70",

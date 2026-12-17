@@ -1,11 +1,12 @@
 use audio_core::sanitize_config_name;
 
-use crate::ui::icon_button;
+use crate::ui::dialog_buttons;
 
 pub fn render_config_modal(
     ctx: &egui::Context,
     show_config: &mut bool,
     prefill_name: &mut Option<String>,
+    accent: egui::Color32,
 ) -> (bool, String) {
     let mut save_clicked = false;
 
@@ -53,7 +54,7 @@ pub fn render_config_modal(
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(screen_rect.center())
         .show(ctx, |ui| {
-            ui.set_min_size(egui::vec2(400.0, 250.0));
+            ui.set_width(360.0);
 
             ui.label("Config Name:");
             let edit_response = ui.text_edit_singleline(&mut config_name);
@@ -73,26 +74,11 @@ pub fn render_config_modal(
 
             ui.add_space(15.0);
 
-            ui.horizontal(|ui| {
-                let check_icon =
-                    egui::Image::new(egui::include_image!("../../assets/check.svg"));
-                let check_resp =
-                    icon_button(ui, check_icon, egui::vec2(20.0, 20.0), 4.0, 2.0, 
-                    Some(egui::Color32::from_rgb(53, 230, 62))
-                );
-                
-                if check_resp.on_hover_text("Save Config").clicked() {
-                    save_clicked = true;
-                }
-
-                let cross_icon =
-                    egui::Image::new(egui::include_image!("../../assets/cross.svg"));
-                let cross_resp =
-                    icon_button(ui, cross_icon, egui::vec2(20.0, 20.0), 4.0, 2.0, None);
-                if cross_resp.clicked() {
-                    *show_config = false;
-                }
-            });
+            let (confirmed, cancelled) = dialog_buttons(ui, "Save", accent);
+            save_clicked |= confirmed;
+            if cancelled {
+                *show_config = false;
+            }
         });
 
     if !open {

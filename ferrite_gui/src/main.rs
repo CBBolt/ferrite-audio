@@ -15,14 +15,14 @@ use audio_core::{AudioEngine, EffectConfigState,
     save_config, load_config, config_file_path_for_name, EngineConfig, 
     DeviceOpTask
 };
-use ui::{channel_strip_ui, load_icon, ToastKind, ToastManager, horizontal_line};
+use ui::{channel_strip_ui, CARD_OUTER_WIDTH, load_icon, install_icon_loaders, ToastKind, ToastManager, horizontal_line};
 use layout::{render_top_bar, render_bottom_tray, render_settings_modal, 
     render_start_menu, render_config_modal, render_help_modal, StartMenuAction, 
-    VirtualDriverSetup, DriverSetupOutcome};
+    SettingsAction, SettingsDraft, VirtualDriverSetup, DriverSetupOutcome};
 use config::{
     load_ui_settings_or_default, save_ui_settings, ui_settings_path, UiSettings,
 };
-use crate::theme::{set_app_theme, ThemeMode};
+use crate::theme::set_app_theme;
 
 pub struct ChannelStateData {
     pub name: String,
@@ -51,9 +51,7 @@ pub struct AudioApp {
     //UI / Config Settings
     pub ui_settings: UiSettings,
     pub applied_initial_theme: bool,
-    pub draft_light_mode: Option<bool>,
-    pub draft_accent_color: Option<[u8; 3]>,
-    pub draft_manage_virtual_devices: Option<bool>,
+    pub settings_draft: Option<SettingsDraft>,
 
     //Checking driver setup
     pub driver_setup: VirtualDriverSetup,
@@ -106,9 +104,7 @@ impl AudioApp {
 
             ui_settings,
             applied_initial_theme: false,
-            draft_light_mode: None,
-            draft_accent_color: None,
-            draft_manage_virtual_devices: None,
+            settings_draft: None,
 
             driver_setup: VirtualDriverSetup::default(),
             checked_virtual_drivers: false,
@@ -314,34 +310,77 @@ impl AudioApp {
         self.error_message = None;
     }
 
-    pub fn apply_device_changes(&mut self) {
-        if let Some(ref engine_arc) = self.engine {
-            if let Ok(mut eng) = engine_arc.lock() {
-                // Hot-swap slot 0 (Microphone) using your existing engine method!
-                if let Err(e) = eng.start_channel(0, &self.selected_input) {
-                    self.error_message = Some(format!("Mic switch failed: {}", e));
-                    return;
+    /// Switches the mic and/or monitor. Devices that did not change keep
+    /// running, so e.g. applying a new accent color never interrupts audio.
+    /// `force` restarts both. Returns false (and sets the error) on failure.
+    fn apply_device_changes(&mut self, input: String, monitor: String, force: bool) -> bool {
+        if let Some(engine_arc) = &self.engine {
+            let Ok(mut eng) = engine_arc.lock() else {
+                self.error_message = Some("Failed to lock audio engine".to_string());
+                return false;
+            };
+            if !input.is_empty() && (force || input != self.selected_input) {
+                if let Err(e) = eng.start_channel(0, &input) {
+                    self.error_message = Some(format!("Mic switch failed: {e}"));
+                    return false;
                 }
-                // Hot-swap monitor device using your existing engine method!
-                if let Err(e) = eng.switch_monitor_device(&self.selected_monitor) {
-                    self.error_message = Some(format!("Monitor switch failed: {}", e));
-                    return;
+                self.selected_input = input;
+            }
+            if !monitor.is_empty() && (force || monitor != self.selected_monitor) {
+                if let Err(e) = eng.switch_monitor_device(&monitor) {
+                    self.error_message = Some(format!("Monitor switch failed: {e}"));
+                    return false;
                 }
-                self.error_message = None;
-                self.show_settings = false;
+                self.selected_monitor = monitor;
             }
         } else {
-            self.show_settings = false;
+            self.selected_input = input;
+            self.selected_monitor = monitor;
         }
+        true
+    }
+
+    fn save_settings(&mut self, ctx: &egui::Context) {
+        self.ui_settings.normalize();
+        if let Err(e) = save_ui_settings(ui_settings_path(), &self.ui_settings) {
+            self.toasts.push(
+                ctx,
+                ToastKind::Error,
+                format!("Failed to save settings: {e}"),
+                3.0,
+            );
+        }
+    }
+
+    /// Devices a channel can capture: physical inputs for the mic (slot 0),
+    /// playback devices (loopback) for aux channels.
+    fn channel_devices(&self) -> (Vec<String>, Vec<String>) {
+        let prepare = |devices: &[String], hidden: &[&str]| {
+            let mut list: Vec<String> = devices
+                .iter()
+                .filter(|dev| {
+                    let name = dev.trim_start().to_lowercase();
+                    !hidden.iter().any(|prefix| name.starts_with(prefix))
+                })
+                .cloned()
+                .collect();
+            list.sort_by_cached_key(|dev| dev.trim().to_lowercase());
+            list
+        };
+        (
+            prepare(&self.input_devices, &["cable", "voicemeeter"]),
+            prepare(&self.output_devices, &["cable"]),
+        )
     }
 }
 
 impl eframe::App for AudioApp {
+    /// Match the theme so no dark line shows between panels.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui_extras::install_image_loaders(ctx);
-
-        ctx.request_repaint();
-
         if !self.applied_initial_theme {
             self.applied_initial_theme = true;
             AudioApp::apply_theme_settings(ctx, &self.ui_settings);
@@ -363,14 +402,87 @@ impl eframe::App for AudioApp {
             }
         }
 
-        //Output devices for channels to use
-        let output_devices = self.output_devices.clone();
-        
         let [r, g, b] = self.ui_settings.accent_color;
         let accent = egui::Color32::from_rgb(r, g, b);
 
+        // Set by a channel's device menu; the re-scan runs after the mixer view,
+        // so the menu shows the fresh list from the next frame on.
+        let mut rescan_devices = false;
+
+        let panel_frame = egui::Frame::central_panel(&ctx.style());
+        egui::TopBottomPanel::top("top_bar")
+            .frame(panel_frame)
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                let mut open_settings = self.show_settings;
+                let mut open_help = self.show_help;
+
+                let is_engine = self.engine.is_some();
+                let has_active_config = self.active_config_path.is_some();
+                let mut should_stop = false;
+                let mut open_config = false;
+                let mut open_prefilled_config = false;
+
+                render_top_bar(
+                    ui,
+                    accent,
+                    is_engine,
+                    has_active_config,
+                    &mut open_settings,
+                    &mut open_help,
+                    || { self.refresh_devices(); },
+                    || { should_stop = true; },
+                    || { open_config = true; },
+                    || { open_prefilled_config = true; },
+                );
+
+                self.show_settings = open_settings;
+                self.show_help = open_help;
+
+                if open_config {
+                    self.config_modal_prefill = Some(String::new());
+                    self.show_config = true;
+                }
+
+                if open_prefilled_config {
+                    self.config_modal_prefill = self
+                        .active_config_path
+                        .as_ref()
+                        .and_then(|p| p.file_stem())
+                        .and_then(|s| s.to_str())
+                        .map(ToOwned::to_owned);
+                    self.show_config = true;
+                }
+
+                if should_stop {
+                    self.stop_engine();
+                }
+
+                horizontal_line(ui, accent, 2.0, None, 4.0);
+
+            });
+
+        // The header's theme button also sets the theme used next time.
+        let theme_mode = crate::theme::app_theme(ctx).mode;
+        if theme_mode != self.ui_settings.theme {
+            self.ui_settings.theme = theme_mode;
+            self.save_settings(ctx);
+        }
+
+        if let Some(engine) = &self.engine {
+            render_bottom_tray(
+                ctx,
+                &mut self.show_tray,
+                engine,
+                &self.selected_monitor,
+                &mut self.master_meter_state,
+                &mut self.monitor_meter_state,
+                accent,
+            );
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
-            
+
             //Closing UI
             if self.close_op_task.is_running() {
                 let screen_rect = ctx.screen_rect();
@@ -414,137 +526,65 @@ impl eframe::App for AudioApp {
                 ctx.request_repaint();
             }
 
-            //Main Top Bar
-            let mut open_settings = self.show_settings;
-            let mut open_help = self.show_help;
-
-            let is_engine = self.engine.is_some();
-            let has_active_config = self.active_config_path.is_some();
-            let mut should_stop = false;
-            let mut open_config = false;
-            let mut open_prefilled_config = false;
-
-            render_top_bar(
-                ui,
-                accent,
-                is_engine,
-                has_active_config,
-                &mut open_settings,
-                &mut open_help,
-                || { self.refresh_devices(); },
-                || { should_stop = true; },
-                || { open_config = true; },
-                || { open_prefilled_config = true; },
-            );
-
-            self.show_settings = open_settings;
-            self.show_help = open_help;
-
-            if open_config {
-                self.config_modal_prefill = Some(String::new());
-                self.show_config = true;
-            }
-
-            if open_prefilled_config {
-                self.config_modal_prefill = self
-                    .active_config_path
-                    .as_ref()
-                    .and_then(|p| p.file_stem())
-                    .and_then(|s| s.to_str())
-                    .map(ToOwned::to_owned);
-                self.show_config = true;
-            }
-
-            if should_stop {
-                self.stop_engine();
-            }
-
-            horizontal_line(ui, accent, 2.0, None, 4.0);
-            ui.add_space(10.0);
-
             // --- MAIN MIXER VIEW ---
+            let (mic_devices, aux_devices) = self.channel_devices();
             if let Some(ref engine_arc) = self.engine {
-                egui::ScrollArea::horizontal().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if let Ok(mut eng) = engine_arc.lock() {
-                            ui.add_space(5.0);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let Ok(mut eng) = engine_arc.lock() else { return };
+                    let count = eng.channels.len().min(self.channels.len());
+                    if self.effect_configs.len() < count {
+                        self.effect_configs.resize_with(count, EffectConfigState::default);
+                    }
 
-                            // Collect actions for aux channels to execute after the loop
-                            let mut aux_actions: Vec<(usize, Option<String>, bool, bool, bool)> = Vec::new();
+                    // As many cards per row as fit; the rest wrap onto new rows.
+                    const GAP: f32 = 10.0;
+                    ui.spacing_mut().item_spacing.y = GAP;
+                    let per_row = (((ui.available_width() + GAP) / (CARD_OUTER_WIDTH + GAP)) as usize).max(1);
 
-                            for i in 0..eng.channels.len() {
-                                while self.effect_configs.len() <= i {
-                                    self.effect_configs.push(EffectConfigState::default());
-                                }
-                                let config = &mut self.effect_configs[i];
-
-                                let mut aux_stop = false;
-                                let mut aux_start: Option<String> = None;
-                                let mut aux_disable = false;
-                                let mut aux_enable = false;
-
-                                // Filter and sort output devices
-                                let mut filtered_sorted_devices: Vec<String> = output_devices
-                                    .iter()
-                                    .filter(|dev| !dev.trim_start().to_lowercase().starts_with("cable"))
-                                    .cloned()
-                                    .collect();
-
-                                filtered_sorted_devices.sort_by(|a, b| {
-                                    a.trim()
-                                        .to_lowercase()
-                                        .cmp(&b.trim().to_lowercase())
-                                        .then_with(|| a.cmp(b))
-                                });
-
-                                ui.horizontal_centered(|ui| {
-                                    let aux_channel_ref = &eng.channels[i];
-                                    let channel_data = &mut self.channels[i];
-                                    channel_strip_ui(
-                                        ui,
-                                        &mut channel_data.name,
-                                        &mut channel_data.color,
-                                        i,
-                                        config,
-                                        aux_channel_ref,
-                                        &mut self.meter_levels[i],
-                                        i != 0,
-                                        Some(filtered_sorted_devices),
-                                        || {
-                                            aux_stop = true;
-                                        },
-                                        |dev_name| {
-                                            aux_start = Some(dev_name);
-                                        },
-                                        || {
-                                            aux_enable = true;
-                                        },
-                                        || {
-                                            aux_disable = true;
-                                        },
-                                    );
-                                });
-
-                                aux_actions.push((i, aux_start, aux_stop, aux_disable, aux_enable));
-
-                                ui.add_space(5.0);
+                    let mut actions = Vec::new();
+                    for row in (0..count).step_by(per_row) {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = GAP;
+                            for i in row..(row + per_row).min(count) {
+                                let channel = &mut self.channels[i];
+                                let action = ui
+                                    .scope(|ui| {
+                                        ui.spacing_mut().item_spacing = ui.ctx().style().spacing.item_spacing;
+                                        channel_strip_ui(
+                                            ui,
+                                            &mut channel.name,
+                                            &mut channel.color,
+                                            i,
+                                            &mut self.effect_configs[i],
+                                            &eng.channels[i],
+                                            &mut self.meter_levels[i],
+                                            if i == 0 { &mic_devices } else { &aux_devices },
+                                        )
+                                    })
+                                    .inner;
+                                actions.push((i, action));
                             }
+                        });
+                    }
 
-                            for (i, start_opt, stop_flag, disable_flag, enable_flag) in aux_actions {
-                                if stop_flag {
-                                   let _ = eng.stop_channel(i, false);
-                                }
-                                if let Some(dev_name) = start_opt {
-                                    let _ = eng.start_channel(i, &dev_name);
-                                }
-                                if disable_flag {
-                                    eng.channels[i].strip.set_enabled(false);
-                                } else if enable_flag {
-                                    eng.channels[i].strip.set_enabled(true);
+                    for (i, action) in actions {
+                        rescan_devices |= action.rescan_devices;
+                        if action.stop {
+                            let _ = eng.stop_channel(i, false);
+                        }
+                        if let Some(device) = action.start {
+                            match eng.start_channel(i, &device) {
+                                Ok(()) if i == 0 => self.selected_input = device,
+                                Ok(()) => {}
+                                Err(e) => {
+                                    self.error_message = Some(format!("Could not open {device}: {e}"));
                                 }
                             }
                         }
-                    });
+                        if let Some(enabled) = action.set_enabled {
+                            eng.channels[i].strip.set_enabled(enabled);
+                        }
+                    }
                 });
             } else {
                 // Check VoiceMeeter devices to make sure they are active
@@ -560,6 +600,9 @@ impl eframe::App for AudioApp {
                     {
                         if outcome == DriverSetupOutcome::ReadyToProceed {
                             self.checked_virtual_drivers = true;
+                            // The initial scan ran before setup enabled the virtual
+                            // devices, so pick up their endpoints now.
+                            self.refresh_devices();
                         }
                     }
                 } else {
@@ -608,73 +651,51 @@ impl eframe::App for AudioApp {
                 self.toasts.push(ctx, ToastKind::Error, format!("Error: {err}"), 3.0);
             }
 
-            // --- SETTINGS & HOT-SWAP MODAL POPUP ---
+            // --- SETTINGS MODAL ---
             if self.show_settings {
-                let light_mode = self
-                    .draft_light_mode
-                    .get_or_insert_with(|| matches!(self.ui_settings.theme, ThemeMode::Light));
-                let accent_color = self
-                    .draft_accent_color
-                    .get_or_insert(self.ui_settings.accent_color);
-                let manage_virtual_devices = self
-                    .draft_manage_virtual_devices
-                    .get_or_insert(self.ui_settings.manage_virtual_devices_on_lifecycle);
+                let mut draft = self.settings_draft.take().unwrap_or_else(|| SettingsDraft {
+                    input: self.selected_input.clone(),
+                    monitor: self.selected_monitor.clone(),
+                    theme: self.ui_settings.theme,
+                    accent_color: self.ui_settings.accent_color,
+                    manage_virtual_devices: self.ui_settings.manage_virtual_devices_on_lifecycle,
+                });
 
-                let apply = render_settings_modal(
-                    ui.ctx(),
+                let action = render_settings_modal(
+                    ctx,
                     &mut self.show_settings,
                     &self.input_devices,
-                    &mut self.selected_input,
                     &self.output_devices,
-                    &mut self.selected_monitor,
-                    light_mode,
-                    accent_color,
-                    manage_virtual_devices,
+                    self.engine.is_some(),
+                    &mut draft,
                 );
 
-                if apply {
-                    let next_light_mode = self
-                        .draft_light_mode
-                        .unwrap_or_else(|| matches!(self.ui_settings.theme, ThemeMode::Light));
-                    let next_accent = self
-                        .draft_accent_color
-                        .unwrap_or(self.ui_settings.accent_color);
-                    let next_manage_virtual_devices = self
-                        .draft_manage_virtual_devices
-                        .unwrap_or(self.ui_settings.manage_virtual_devices_on_lifecycle);
-
-                    self.ui_settings.theme = if next_light_mode {
-                        ThemeMode::Light
-                    } else {
-                        ThemeMode::Dark
-                    };
-                    self.ui_settings.accent_color = next_accent;
-                    self.ui_settings.manage_virtual_devices_on_lifecycle = next_manage_virtual_devices;
-                    self.ui_settings.normalize();
-
-                    if let Err(e) = save_ui_settings(ui_settings_path(), &self.ui_settings) {
-                        self.toasts.push(
-                            ctx,
-                            ToastKind::Error,
-                            format!("Failed to save UI settings: {e}"),
-                            3.0,
-                        );
+                match action {
+                    SettingsAction::None => {}
+                    SettingsAction::Apply => {
+                        self.ui_settings.theme = draft.theme;
+                        self.ui_settings.accent_color = draft.accent_color;
+                        self.ui_settings.manage_virtual_devices_on_lifecycle = draft.manage_virtual_devices;
+                        Self::apply_theme_settings(ctx, &self.ui_settings);
+                        self.save_settings(ctx);
+                        // Stay open if a device could not be opened.
+                        self.show_settings =
+                            !self.apply_device_changes(draft.input.clone(), draft.monitor.clone(), false);
                     }
+                    SettingsAction::ReconnectDevices => {
+                        self.refresh_devices();
+                        let (input, monitor) = (self.selected_input.clone(), self.selected_monitor.clone());
+                        if self.apply_device_changes(input, monitor, true) {
+                            self.toasts.push(ctx, ToastKind::Success, "Devices reconnected", 3.0);
+                        }
+                    }
+                }
 
-                    self.draft_light_mode = None;
-                    self.draft_accent_color = None;
-                    self.draft_manage_virtual_devices = None;
-                    self.apply_device_changes();
-                } else if !self.show_settings {
-                    // Discarded / closed without applying
-                    self.draft_light_mode = None;
-                    self.draft_accent_color = None;
-                    self.draft_manage_virtual_devices = None;
+                if self.show_settings {
+                    self.settings_draft = Some(draft);
                 }
             } else {
-                self.draft_light_mode = None;
-                self.draft_accent_color = None;
-                self.draft_manage_virtual_devices = None;
+                self.settings_draft = None;
             }
 
             if self.show_help {
@@ -690,6 +711,7 @@ impl eframe::App for AudioApp {
                     ctx,
                     &mut self.show_config,
                     &mut self.config_modal_prefill,
+                    accent,
                 );
 
                 if saved {
@@ -727,19 +749,18 @@ impl eframe::App for AudioApp {
                 }
             }
 
-            if self.engine.is_some() {
-                render_bottom_tray(
-                    ui,
-                    &mut self.show_tray,
-                    self.engine.as_ref(),
-                    &mut self.master_meter_state,
-                    &mut self.monitor_meter_state,
-                    &self.ui_settings,
-                );
-            }
-
             self.toasts.draw(ctx);
         });
+
+        if rescan_devices {
+            self.refresh_devices();
+        }
+
+        // Meters need constant redraws. Otherwise egui redraws on input, and
+        // device setup / closing only need to keep moving.
+        if self.engine.is_some() || !self.checked_virtual_drivers || self.close_op_task.is_running() {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -749,8 +770,8 @@ fn main() -> eframe::Result<()> {
     // Configure native window properties
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([650.0, 450.0]) // Starting window dimensions
-            .with_min_inner_size([500.0, 350.0])
+            .with_inner_size([1150.0, 700.0]) // Starting window dimensions
+            .with_min_inner_size([720.0, 480.0])
             .with_icon(icon),
         ..Default::default()
     };
@@ -758,7 +779,8 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Ferrite Studio Mixer",
         options,
-        Box::new(|_cc| {
+        Box::new(|cc| {
+            install_icon_loaders(&cc.egui_ctx);
             // Instantiate our app and wrap it for eframe
             Ok(Box::new(AudioApp::new()))
         }),

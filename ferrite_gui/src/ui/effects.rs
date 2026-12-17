@@ -4,24 +4,60 @@ use audio_core::{
     LowPassFilter, NoiseGateEffect, RingModulator, TremoloEffect, VarispeedEffect,
 };
 
-use crate::ui::{icon_button, render_popout, rotary_dial, PopoutConfig};
+use crate::theme::app_theme;
+use crate::ui::{icon_button, icon_text_button, menu_row, paint_icon, render_popout, rotary_dial, PopoutConfig};
 
-fn get_effect_icon_path(effect_name: &str) -> &'static str {
-    match effect_name.to_lowercase().as_str() {
-        "gain" => "../../assets/effects/gain.svg",
-        "limiter" => "../../assets/effects/limiter.svg",
-        "delay" => "../../assets/effects/delay.svg",
-        "lowpass" | "low pass filter" => "../../assets/effects/lowpass.svg",
-        "highpass" | "high pass filter" => "../../assets/effects/highpass.svg",
-        "varispeed" => "../../assets/effects/varispeed.svg",
-        "ringmod" | "ring modulator" => "../../assets/effects/ringmod.svg",
-        "bitcrusher" | "bit crusher" => "../../assets/effects/bitcrusher.svg",
-        "tremolo" => "../../assets/effects/tremolo.svg",
-        "distortion" => "../../assets/effects/distortion.svg",
-        "chorus" => "../../assets/effects/chorus.svg",
-        "noisegate" | "noise gate" => "../../assets/effects/noisegate.svg",
-        _ => "../../assets/effects/default_effect.svg",
-    }
+fn effect_image(effect_name: &str) -> egui::Image<'static> {
+    let source = match effect_name.to_lowercase().as_str() {
+        "gain" => egui::include_image!("../../assets/effects/gain.svg"),
+        "limiter" => egui::include_image!("../../assets/effects/limiter.svg"),
+        "delay" => egui::include_image!("../../assets/effects/delay.svg"),
+        "lowpass" | "low pass filter" => egui::include_image!("../../assets/effects/lowpass.svg"),
+        "highpass" | "high pass filter" => egui::include_image!("../../assets/effects/highpass.svg"),
+        "varispeed" => egui::include_image!("../../assets/effects/varispeed.svg"),
+        "ringmod" | "ring modulator" => egui::include_image!("../../assets/effects/ringmod.svg"),
+        "bitcrusher" | "bit crusher" => egui::include_image!("../../assets/effects/bitcrusher.svg"),
+        "tremolo" => egui::include_image!("../../assets/effects/tremolo.svg"),
+        "distortion" => egui::include_image!("../../assets/effects/distortion.svg"),
+        "chorus" => egui::include_image!("../../assets/effects/chorus.svg"),
+        "noisegate" | "noise gate" => egui::include_image!("../../assets/effects/noisegate.svg"),
+        _ => egui::include_image!("../../assets/effects/default_effect.svg"),
+    };
+    egui::Image::new(source)
+}
+
+/// Frame around the effect list, shared with the Help practice card.
+pub fn effect_rack_frame(accent: egui::Color32) -> egui::Frame {
+    egui::Frame::none()
+        .rounding(8.0)
+        .stroke(egui::Stroke::new(1.5_f32, accent))
+        .inner_margin(egui::Margin::symmetric(6.0, 5.0))
+}
+
+pub const EFFECT_RACK_INNER: egui::Vec2 = egui::vec2(126.0, 116.0);
+
+/// One effect in the rack: icon plus name, clickable to edit it.
+pub fn effect_row(ui: &mut egui::Ui, name: &str, accent: egui::Color32) -> egui::Response {
+    let theme = app_theme(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::click());
+    let fill = if response.hovered() {
+        theme.row_hover_fill
+    } else {
+        theme.row_selected_fill
+    };
+    ui.painter().rect_filled(rect, 4.0, fill);
+    paint_icon(ui, effect_image(name), rect.left_center() + egui::vec2(12.0, 0.0), 14.0, accent);
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .text(
+            rect.left_center() + egui::vec2(24.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::FontId::proportional(11.5),
+            theme.text_primary,
+        );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn dial_with_label(
@@ -49,20 +85,18 @@ pub fn effect_rack_ui(
     strip: &ChannelStrip,
     config: &mut EffectConfigState,
 ) {
-    egui::Frame::none()
-        .rounding(8.0)
-        .stroke(egui::Stroke::new(2.0_f32, *accent_color))
-        .inner_margin(8.0)
+    let theme = app_theme(ui.ctx());
+    effect_rack_frame(*accent_color)
         .show(ui, |ui| {
-            ui.set_width(60.0);
-            ui.set_height(120.0);
+            ui.set_width(EFFECT_RACK_INNER.x);
+            ui.set_height(EFFECT_RACK_INNER.y);
 
             ui.vertical(|ui| {
                 ui.label(
-                    egui::RichText::new("FX")
+                    egui::RichText::new("EFFECTS")
                         .size(9.0)
                         .strong()
-                        .color(egui::Color32::from_rgb(113, 113, 122)),
+                        .color(theme.text_muted),
                 );
 
                 ui.add_space(2.0);
@@ -77,7 +111,7 @@ pub fn effect_rack_ui(
 
                 // 1. Render Scroll Area & UI controls
                 egui::ScrollArea::vertical()
-                    .max_height(75.0)
+                    .max_height(70.0)
                     .id_salt(format!("effect_rack_scroll_{}", index))
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
@@ -97,34 +131,8 @@ pub fn effect_rack_ui(
                                 };
 
                                 ui.horizontal(|ui| {
-                                    let icon_path = get_effect_icon_path(&effect_name);
-
-                                    let effect_image = match icon_path {
-                                        "../../assets/effects/gain.svg" => egui::Image::new(egui::include_image!("../../assets/effects/gain.svg")),
-                                        "../../assets/effects/limiter.svg" => egui::Image::new(egui::include_image!("../../assets/effects/limiter.svg")),
-                                        "../../assets/effects/delay.svg" => egui::Image::new(egui::include_image!("../../assets/effects/delay.svg")),
-                                        "../../assets/effects/lowpass.svg" => egui::Image::new(egui::include_image!("../../assets/effects/lowpass.svg")),
-                                        "../../assets/effects/highpass.svg" => egui::Image::new(egui::include_image!("../../assets/effects/highpass.svg")),
-                                        "../../assets/effects/varispeed.svg" => egui::Image::new(egui::include_image!("../../assets/effects/varispeed.svg")),
-                                        "../../assets/effects/ringmod.svg" => egui::Image::new(egui::include_image!("../../assets/effects/ringmod.svg")),
-                                        "../../assets/effects/bitcrusher.svg" => egui::Image::new(egui::include_image!("../../assets/effects/bitcrusher.svg")),
-                                        "../../assets/effects/tremolo.svg" => egui::Image::new(egui::include_image!("../../assets/effects/tremolo.svg")),
-                                        "../../assets/effects/distortion.svg" => egui::Image::new(egui::include_image!("../../assets/effects/distortion.svg")),
-                                        "../../assets/effects/noisegate.svg" => egui::Image::new(egui::include_image!("../../assets/effects/noisegate.svg")),
-                                        "../../assets/effects/chorus.svg" => egui::Image::new(egui::include_image!("../../assets/effects/chorus.svg")),
-                                        _ => egui::Image::new(egui::include_image!("../../assets/effects/default_effect.svg")),
-                                    };
-
-                                    let response = icon_button(
-                                        ui,
-                                        effect_image,
-                                        egui::vec2(18.0, 18.0),
-                                        4.0,
-                                        1.0,
-                                        Some(*accent_color),
-                                    );
-
-                                    let response = response.on_hover_text(&effect_name);
+                                    let response = effect_row(ui, &effect_name, *accent_color)
+                                        .on_hover_text(format!("Edit {effect_name}"));
 
                                     let popout_cfg = PopoutConfig {
                                         width: None,
@@ -216,23 +224,20 @@ pub fn effect_rack_ui(
                                         },
                                     );
 
-                                    ui.add_space(10.0);
                                 });
 
-                                ui.add_space(4.0);
                             }
                         });
                     });
 
                 ui.add_space(4.0);
 
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::BOTTOM), |ui| {
+                ui.horizontal(|ui| {
                     let plus_icon = egui::Image::new(egui::include_image!("../../assets/plus.svg"));
 
                     let trigger_response =
-                        icon_button(ui, plus_icon, egui::vec2(24.0, 24.0), 4.0, 4.0, None);
+                        icon_text_button(ui, plus_icon, "Add effect", None);
 
-                    trigger_response.clone().on_hover_text("Add Effect");
 
                     let config_popout = PopoutConfig {
                         width: Some(170.0),
@@ -264,44 +269,7 @@ pub fn effect_rack_ui(
                                 .max_height(200.0)
                                 .show(popup_ui, |scroll_ui| {
                                     for t in all_types {
-                                        let row_size =
-                                            egui::vec2(scroll_ui.available_width(), 26.0);
-                                        let (rect, response) = scroll_ui
-                                            .allocate_exact_size(row_size, egui::Sense::click());
-                                        let response =
-                                            response.on_hover_cursor(egui::CursorIcon::PointingHand);
-
-                                        let is_hovered = response.hovered();
-                                        let is_selected = config.selected_type == t;
-
-                                        let (fill_color, text_color) = if is_hovered {
-                                            (
-                                                egui::Color32::from_rgb(63, 63, 70),
-                                                egui::Color32::WHITE,
-                                            )
-                                        } else if is_selected {
-                                            (
-                                                egui::Color32::from_rgb(39, 39, 42),
-                                                egui::Color32::from_rgb(244, 244, 245),
-                                            )
-                                        } else {
-                                            (
-                                                egui::Color32::TRANSPARENT,
-                                                egui::Color32::from_rgb(161, 161, 170),
-                                            )
-                                        };
-
-                                        scroll_ui.painter().rect_filled(rect, 6.0, fill_color);
-
-                                        let display_text = t.name().to_string();
-
-                                        scroll_ui.painter().text(
-                                            rect.left_center() + egui::vec2(10.0, 0.0),
-                                            egui::Align2::LEFT_CENTER,
-                                            display_text,
-                                            egui::FontId::proportional(13.0),
-                                            text_color,
-                                        );
+                                        let response = menu_row(scroll_ui, t.name(), config.selected_type == t);
 
                                         if response.clicked() {
                                             config.selected_type = t;
@@ -376,7 +344,7 @@ pub fn effect_rack_ui(
                             egui::Image::new(egui::include_image!("../../assets/trash.svg"));
 
                         let response =
-                            icon_button(ui, trash_icon, egui::vec2(24.0, 24.0), 4.0, 4.0, None);
+                            icon_button(ui, trash_icon, egui::vec2(20.0, 20.0), 4.0, 3.0, None);
 
                         response.clone().on_hover_text("Clear All Effects");
 

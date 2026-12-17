@@ -1,63 +1,38 @@
-mod utils;
+mod args;
 mod colors;
+mod fx;
 mod helpers;
+mod utils;
 
-use std::io::{self, Write};
+use std::io;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use audio_core::{
-    load_config, save_config, list_saved_configs, set_voicemeeter_devices_enabled,
-    verify_virtual_drivers, virtual_audio_status, wait_for_virtual_drivers, VirtualProduct,
-    AudioEngine, BitcrusherEffect, ChorusEffect, DelayEffect,
-    DistortionEffect, GainEffect, HighPassFilter, LimiterEffect, LowPassFilter,
-    NoiseGateEffect, RingModulator, TremoloEffect, VarispeedEffect,
-    MIN_AUX_CHANNELS, open_win11_volume_mixer,
+    config_file_path_for_name, delete_config, list_saved_configs, load_config,
+    open_win11_volume_mixer, save_config, set_voicemeeter_devices_enabled, verify_virtual_drivers,
+    virtual_audio_status, wait_for_virtual_drivers, AudioEngine, ChannelSlot, VirtualProduct,
 };
 
-use utils::{
-    is_non_virtual_device, select_device_interactive, select_aux_channel_count,
-    run_live_meters, DeviceDirection,
-};
-
-use helpers::*;
 use colors::*;
+use helpers::*;
+use utils::{
+    confirm, is_cable_device, is_non_virtual_device, list_device_names, read_line, run_live_meters,
+    select_aux_channel_count, select_device_interactive, DeviceDirection,
+};
 
-struct CLIState {
-    engine_running: bool,
-    engine: Option<Arc<Mutex<AudioEngine>>>,
+/// A command either succeeds (and prints its own result) or explains what went wrong.
+type CommandResult = Result<(), String>;
+
+#[derive(Default)]
+struct Cli {
+    engine: Option<AudioEngine>,
 }
 
-impl CLIState {
-    fn with_engine<F, R>(&self, f: F) -> Option<R>
-    where
-        F: FnOnce(&mut AudioEngine) -> R,
-    {
-        let arc = self.engine.as_ref()?;
-        let mut guard = arc.lock().ok()?;
-        Some(f(&mut guard))
-    }
-
-    fn stop_engine(&mut self) {
-        if let Some(arc) = self.engine.take() {
-            if let Ok(mut eng) = arc.lock() {
-                eng.stop();
-            }
-        }
-        self.engine_running = false;
-    }
-
-    fn set_engine(&mut self, eng: AudioEngine) {
-        self.stop_engine();
-        self.engine = Some(Arc::new(Mutex::new(eng)));
-        self.engine_running = true;
-    }
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("{ORANGE}{BOLD}=== Ferrite Audio Engine Controller [V1.0.2] ==={RESET}");
-
+/// Checks both virtual audio products and offers to enable them.
+/// Returns false if the user chose to quit.
+fn check_drivers() -> io::Result<bool> {
     println!("Checking virtual audio drivers (VB-Cable / Voicemeeter)...");
     // Both VB-Cable and Voicemeeter must be usable; check each separately.
     let mut drivers_found = verify_virtual_drivers();
@@ -73,12 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !to_enable.is_empty() {
             let names: Vec<&str> = to_enable.iter().map(|p| p.name()).collect();
             println!("{YELLOW}⚠️ {} disabled.{RESET}", names.join(" and "));
-            print!("Enable now (UAC prompt may appear)? (y/n): ");
-            io::stdout().flush()?;
-
-            let mut choice = String::new();
-            io::stdin().read_line(&mut choice)?;
-            if choice.trim().eq_ignore_ascii_case("y") {
+            if confirm("Enable now (UAC prompt may appear)?")? {
                 println!("Requesting administrator access to enable virtual audio devices...");
                 if let Err(e) = set_voicemeeter_devices_enabled(true) {
                     eprintln!("{RED}❌ Failed to enable virtual devices: {e}{RESET}");
@@ -105,741 +75,538 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             println!("{YELLOW}Install {}: {url}{RESET}", product.name());
         }
-        print!("Continue starting the engine anyway? (y/n): ");
-        io::stdout().flush()?;
-
-        let mut choice = String::new();
-        io::stdin().read_line(&mut choice)?;
-        if !choice.trim().eq_ignore_ascii_case("y") {
-            println!("Exiting.");
-            return Ok(());
+        if !confirm("Continue anyway?")? {
+            return Ok(false);
         }
     } else {
         println!("{GREEN}✅ VB-Cable and Voicemeeter ready.{RESET}");
     }
 
-    let mut state = CLIState {
-        engine_running: false,
-        engine: None,
-    };
+    Ok(true)
+}
 
+fn main() -> io::Result<()> {
+    println!(
+        "{ORANGE}{BOLD}=== Ferrite Audio Engine Controller [V{}] ==={RESET}",
+        env!("CARGO_PKG_VERSION")
+    );
+    if !check_drivers()? {
+        println!("Exiting.");
+        return Ok(());
+    }
+
+    let mut cli = Cli::default();
     print_help();
 
-    let stdin = io::stdin();
-    loop {
-        print!("{ORANGE}{BOLD}ferrite-cli>{RESET} ");
-        io::stdout().flush()?;
+    let mut disable_devices = false;
+    // Ends on `exit`, or when there is no more input to read.
+    while let Some(line) = read_line(&format!("{ORANGE}{BOLD}ferrite-cli>{RESET} "))? {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let Some((command, args)) = parts.split_first() else {
+            continue;
+        };
+        let command = command.to_lowercase();
 
-        let mut input = String::new();
-        stdin.read_line(&mut input)?;
-        let line = input.trim();
-        if line.is_empty() {
+        if matches!(command.as_str(), "exit" | "quit") {
+            match args {
+                [] => break,
+                [arg] if arg.trim_start_matches('-').eq_ignore_ascii_case("disable") => {
+                    disable_devices = true;
+                    break;
+                }
+                _ => println!("Usage: {command} [disable]"),
+            }
             continue;
         }
-
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        let cmd = parts[0].to_lowercase();
-
-        match cmd.as_str() {
-            "quit" | "exit" => {
-                let disable_devices = parts
-                    .get(1)
-                    .map(|arg| arg.eq_ignore_ascii_case("disable") || arg.eq_ignore_ascii_case("--disable"))
-                    .unwrap_or(false);
-
-                if parts.len() > 2 || (parts.len() == 2 && !disable_devices) {
-                    println!("Usage: {} [disable]", parts[0]);
-                    continue;
-                }
-
-                // Stop active streams before disabling virtual audio endpoints
-                let _ = state.with_engine(|eng| {
-                    eng.stop();
-                });
-
-                if disable_devices {
-                    println!("Disabling virtual audio devices before exiting...");
-                    if let Err(e) = set_voicemeeter_devices_enabled(false) {
-                        eprintln!("Failed to disable virtual audio devices: {e}");
-                    }
-                }
-                break;
-            }
-            "help" => print_help(),
-
-            "volume-mixer" => {
-                open_win11_volume_mixer();
-                println!("Opening the Windows Volume Mixer. Set each app's output to a virtual cable (e.g. CABLE Input) to capture it on an aux channel.");
-            }
-
-            "engine" => {
-                let subcmd = parts.get(1).map(|s| s.to_ascii_lowercase());
-                match subcmd.as_deref() {
-                    Some("stop") => {
-                        if !state.engine_running {
-                            println!("Engine is already stopped.");
-                            continue;
-                        }
-                        state.stop_engine();
-                        println!("{GREEN}Engine stopped. You can now reconfigure devices/channels.{RESET}");
-                    }
-                    Some("start") => {
-                        if state.engine_running {
-                            println!("Engine is already running.");
-                            continue;
-                        }
-
-                        println!("\n{BOLD}--- Audio Device Setup ---{RESET}");
-
-                        let mic_name = select_device_interactive(
-                            "Select Microphone input device",
-                            DeviceDirection::Input,
-                            false,
-                            "Microphone",
-                            Some(is_non_virtual_device),
-                        )?;
-                        let monitor_name = select_device_interactive(
-                            "Select Monitor / Headphones output device",
-                            DeviceDirection::Output,
-                            false,
-                            "Headphones",
-                            Some(is_non_virtual_device),
-                        )?;
-                        let aux_channels = select_aux_channel_count(MIN_AUX_CHANNELS)?;
-                        let master_output = "CABLE Input";
-
-                        match AudioEngine::start(&mic_name, master_output, &monitor_name, aux_channels) {
-                            Ok(new_engine) => {
-                                state.set_engine(new_engine);
-                                println!("{GREEN}🚀 Audio engine active.{RESET}");
-                            }
-                            Err(e) => eprintln!("{RED}❌ Failed to start audio engine: {e}{RESET}"),
-                        }
-                    }
-                    Some("help") => {
-                        print_engine_help();
-                    }
-                    None => {
-                        println!("Usage: engine <help|start|stop>");
-                    }
-                    Some(other) => {
-                        println!("{RED}Unknown engine subcommand '{other}'.{RESET}");
-                        println!("Usage: engine <help|start|stop>");
-                    }
-                }
-            }
-
-            "list" => {
-                let Some(()) = state.with_engine(|eng| {
-                    println!("\n{BOLD}--- Channel Slots ---{RESET}");
-                    for (i, slot) in eng.channels.iter().enumerate() {
-                        let strip_label = slot.strip.name.lock().map(|n| n.to_string()).unwrap_or_default();
-                        let role = if i == 0 { "Mic" } else { "Aux" };
-                        let active = if slot.stream.is_some() {
-                            format!("{GREEN}ON{RESET}")
-                        } else {
-                            format!("{DIM}OFF{RESET}")
-                        };
-                        let slot_state = if !slot.strip.is_enabled() {
-                            format!("{DIM}DISABLED{RESET}")
-                        } else if slot.strip.muted.load(Ordering::Relaxed) {
-                            format!("{YELLOW}MUTED{RESET}")
-                        } else {
-                            format!("{GREEN}LIVE{RESET}")
-                        };
-                        let vol = slot.strip.volume.load(Ordering::Relaxed);
-                        let pan = slot.strip.get_pan();
-                        let fx_cnt = slot.strip.effect_count();
-                        let m_send = if slot.strip.send_to_master.load(Ordering::Relaxed) { "[Master]" } else { "-" };
-                        let mon_send = if slot.strip.send_to_monitor.load(Ordering::Relaxed) { "[Monitor]" } else { "-" };
-
-                        println!(
-                            "  [{i}] {role:<3} {BOLD}{strip_label:<50}{RESET} | Stream: {active} | {slot_state} | Vol: {vol:.2} | Pan: {pan:.2} | FX: {fx_cnt} | Routing: {m_send} / {mon_send}",
-                        );
-                    }
-                    println!(
-                        "  Master Vol: {BOLD}{:.2}{RESET} | Monitor Vol: {BOLD}{:.2}{RESET}\n",
-                        eng.master_volume.load(Ordering::Relaxed),
-                        eng.monitor_volume.load(Ordering::Relaxed)
-                    );
-                }) else {
-                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
-                    continue;
-                };
-            }
-
-            "meters" => {
-                let interval_ms = parts
-                    .get(1)
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .map(|ms| ms.clamp(25, 1000))
-                    .unwrap_or(80);
-
-                let res = state.with_engine(|eng| run_live_meters(eng, interval_ms));
-                match res {
-                    Some(Ok(())) => {}
-                    Some(Err(e)) => eprintln!("{RED}Live meter error: {e}{RESET}"),
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "mic" => {
-                if !state.engine_running {
-                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
-                    continue;
-                }
-                let dev = if parts.len() >= 2 {
-                    parts[1..].join(" ")
-                } else {
-                    match select_device_interactive(
-                        "Select Main Microphone input device",
-                        DeviceDirection::Input,
-                        false,
-                        "Microphone",
-                        Some(is_non_virtual_device),
-                    ) {
-                        Ok(name) if !name.trim().is_empty() => name,
-                        Ok(_) => continue,
-                        Err(e) => {
-                            eprintln!("{RED}Device selection failed: {e}{RESET}");
-                            continue;
-                        }
-                    }
-                };
-                if let Some(res) = state.with_engine(|eng| eng.start_channel(0, &dev)) {
-                    match res {
-                        Ok(_) => println!("{GREEN}Main mic set to '{dev}'{RESET}"),
-                        Err(e) => eprintln!("{RED}Failed to switch mic: {e}{RESET}"),
-                    }
-                }
-            }
-
-            "monitor" => {
-                if !state.engine_running {
-                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
-                    continue;
-                }
-                let dev = if parts.len() >= 2 {
-                    parts[1..].join(" ")
-                } else {
-                    match select_device_interactive(
-                        "Select Monitor / Headphones output device",
-                        DeviceDirection::Output,
-                        false,
-                        "Headphones",
-                        Some(is_non_virtual_device),
-                    ) {
-                        Ok(name) if !name.trim().is_empty() => name,
-                        Ok(_) => continue,
-                        Err(e) => {
-                            eprintln!("{RED}Device selection failed: {e}{RESET}");
-                            continue;
-                        }
-                    }
-                };
-                if let Some(res) = state.with_engine(|eng| eng.switch_monitor_device(&dev)) {
-                    match res {
-                        Ok(_) => println!("{GREEN}Monitor device set to '{dev}'{RESET}"),
-                        Err(e) => eprintln!("{RED}Failed to switch monitor device: {e}{RESET}"),
-                    }
-                }
-            }
-
-            "start" => {
-                if !state.engine_running {
-                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
-                    continue;
-                }
-                if parts.len() < 2 {
-                    println!("Usage: start <slot> [device_name]");
-                    continue;
-                }
-                let Ok(idx) = parts[1].parse::<usize>() else {
-                    println!("{RED}Invalid slot index.{RESET}");
-                    continue;
-                };
-                if idx == 0 {
-                    println!("{RED}Slot index 0 invalid.{RESET}");
-                    continue;
-                }
-
-                let out_of_range = state
-                    .with_engine(|eng| idx >= eng.channels.len())
-                    .unwrap_or(true);
-                if out_of_range {
-                    println!("{RED}Slot index out of range.{RESET}");
-                    continue;
-                }
-
-                let dev = if parts.len() >= 3 {
-                    parts[2..].join(" ")
-                } else {
-                    let prompt = format!("Select device for Slot [{idx}]");
-                    let chosen = match select_device_interactive(
-                        &prompt,
-                        DeviceDirection::Output,
-                        false,
-                        "",
-                        None::<fn(&str) -> bool>,
-                    ) {
-                        Ok(name) => name,
-                        Err(e) => {
-                            eprintln!("{RED}Device selection cancelled or failed: {e}{RESET}");
-                            continue;
-                        }
-                    };
-
-                    if chosen.trim().is_empty() {
-                        println!("Cancelled starting slot [{idx}].");
-                        continue;
-                    }
-                    chosen
-                };
-
-                if let Some(res) = state.with_engine(|eng| eng.start_channel(idx, &dev)) {
-                    match res {
-                        Ok(_) => println!("{GREEN}Slot [{idx}] started with '{dev}'{RESET}"),
-                        Err(e) => eprintln!("{RED}Failed to start slot [{idx}]: {e}{RESET}"),
-                    }
-                }
-            }
-
-            "stop" => {
-                if !state.engine_running {
-                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
-                    continue;
-                }
-                if parts.len() < 2 {
-                    println!("Usage: stop-slot <slot> [disable:true/false]");
-                    continue;
-                }
-                let Ok(idx) = parts[1].parse::<usize>() else {
-                    println!("{RED}Invalid slot index.{RESET}");
-                    continue;
-                };
-                let disable = parts.get(2).and_then(|s| s.parse::<bool>().ok()).unwrap_or(false);
-                if let Some(res) = state.with_engine(|eng| eng.stop_channel(idx, disable)) {
-                    match res {
-                        Ok(_) => println!("Stopped slot [{idx}] (disabled={disable})"),
-                        Err(e) => eprintln!("{RED}Failed to stop slot [{idx}]: {e}{RESET}"),
-                    }
-                }
-            }
-
-            "name" => {
-                if parts.len() < 3 {
-                    println!("Usage: name <slot> <channel-name>");
-                    continue;
-                }
-
-                let Ok(idx) = parts[1].parse::<usize>() else {
-                    println!("{RED}Invalid slot.{RESET}");
-                    continue;
-                };
-
-                // Joins multi-word names like `name 0 Mic Input` -> "Mic Input"
-                let val = parts[2..].join(" ");
-                let trimmed = val.trim();
-                if trimmed.is_empty() {
-                    println!("{RED}Channel name cannot be empty.{RESET}");
-                    continue;
-                }
-
-                match state.with_engine(|eng| {
-                    if let Some(slot) = eng.channels.get_mut(idx) {
-                        if let Ok(mut guard) = slot.strip.name.lock() {
-                            *guard = Arc::from(trimmed);
-                            println!("Slot [{idx}] name -> {trimmed}");
-                        } else {
-                            eprintln!("{RED}Failed to lock channel name mutex.{RESET}");
-                        }
-                    } else {
-                        println!("{RED}Slot index out of range.{RESET}");
-                    }
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "vol" => {
-                if parts.len() < 3 {
-                    println!("Usage: vol <slot> <0.0-2.0>");
-                    continue;
-                }
-                let (Ok(idx), Ok(val)) = (parts[1].parse::<usize>(), parts[2].parse::<f32>()) else {
-                    println!("{RED}Invalid slot or volume.{RESET}");
-                    continue;
-                };
-                match state.with_engine(|eng| {
-                    if let Some(slot) = eng.channels.get(idx) {
-                        slot.strip.set_volume(val);
-                        println!("Slot [{idx}] volume -> {:.2}", val.clamp(0.0, 2.0));
-                    } else {
-                        println!("{RED}Slot index out of range.{RESET}");
-                    }
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "pan" => {
-                if parts.len() < 3 {
-                    println!("Usage: pan <slot> <-1.0..1.0>");
-                    continue;
-                }
-                let (Ok(idx), Ok(val)) = (parts[1].parse::<usize>(), parts[2].parse::<f32>()) else {
-                    println!("{RED}Invalid slot or pan value.{RESET}");
-                    continue;
-                };
-                if !val.is_finite() {
-                    println!("{RED}Pan value must be a finite number.{RESET}");
-                    continue;
-                }
-                match state.with_engine(|eng| {
-                    if let Some(slot) = eng.channels.get(idx) {
-                        slot.strip.set_pan(val);
-                        let applied = slot.strip.get_pan();
-                        let (gain_l, gain_r) = slot.strip.pan_gains();
-                        println!(
-                            "Slot [{idx}] pan -> {applied:+.2} (L:{gain_l:.2}, R:{gain_r:.2})"
-                        );
-                    } else {
-                        println!("{RED}Slot index out of range.{RESET}");
-                    }
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "mute" => {
-                if parts.len() < 3 {
-                    println!("Usage: mute <slot> <true/false>");
-                    continue;
-                }
-                let (Ok(idx), Ok(m)) = (parts[1].parse::<usize>(), parts[2].parse::<bool>()) else {
-                    println!("{RED}Usage: mute <slot> <true/false>{RESET}");
-                    continue;
-                };
-                match state.with_engine(|eng| {
-                    if let Some(slot) = eng.channels.get(idx) {
-                        slot.strip.set_muted(m);
-                        println!("Slot [{idx}] muted -> {m}");
-                    } else {
-                        println!("{RED}Slot index out of range.{RESET}");
-                    }
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "enable" => {
-                if parts.len() < 3 {
-                    println!("Usage: enable <slot> <true/false>");
-                    continue;
-                }
-                let (Ok(idx), Ok(en)) = (parts[1].parse::<usize>(), parts[2].parse::<bool>()) else {
-                    println!("{RED}Usage: enable <slot> <true/false>{RESET}");
-                    continue;
-                };
-                match state.with_engine(|eng| {
-                    if let Some(slot) = eng.channels.get(idx) {
-                        slot.strip.set_enabled(en);
-                        println!("Slot [{idx}] enabled -> {en}");
-                    } else {
-                        println!("{RED}Slot index out of range.{RESET}");
-                    }
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "route" => {
-                if parts.len() < 4 {
-                    println!("Usage: route <slot> <master|monitor> <true/false>");
-                    continue;
-                }
-                let (Ok(idx), Ok(flag)) = (parts[1].parse::<usize>(), parts[3].parse::<bool>()) else {
-                    println!("{RED}Invalid slot or boolean.{RESET}");
-                    continue;
-                };
-                let bus = parts[2].to_lowercase();
-                match state.with_engine(|eng| {
-                    let Some(slot) = eng.channels.get(idx) else {
-                        println!("{RED}Slot index out of range.{RESET}");
-                        return;
-                    };
-                    match bus.as_str() {
-                        "master" => {
-                            slot.strip.set_send_to_master(flag);
-                            println!("Slot [{idx}] send_to_master -> {flag}");
-                        }
-                        "monitor" => {
-                            slot.strip.set_send_to_monitor(flag);
-                            println!("Slot [{idx}] send_to_monitor -> {flag}");
-                        }
-                        _ => println!("{RED}Bus must be 'master' or 'monitor'.{RESET}"),
-                    }
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "master-vol" => {
-                let Some(Ok(val)) = parts.get(1).map(|v| v.parse::<f32>()) else {
-                    println!("Usage: master-vol <0.0-2.0>");
-                    continue;
-                };
-                let clamped = val.clamp(0.0, 2.0);
-                match state.with_engine(|eng| {
-                    eng.master_volume.store(clamped, Ordering::Relaxed);
-                    println!("Master volume -> {clamped:.2}");
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "monitor-vol" => {
-                let Some(Ok(val)) = parts.get(1).map(|v| v.parse::<f32>()) else {
-                    println!("Usage: monitor-vol <0.0-2.0>");
-                    continue;
-                };
-                let clamped = val.clamp(0.0, 2.0);
-                match state.with_engine(|eng| {
-                    eng.monitor_volume.store(clamped, Ordering::Relaxed);
-                    println!("Monitor volume -> {clamped:.2}");
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "fx" => {
-                if parts
-                    .get(1)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("help"))
-                {
-                    print_effects_help();
-                    continue;
-                }
-
-                if parts.len() < 3 {
-                    println!("Usage: fx <slot> <list|clear|remove|add> [args...]");
-                    println!("Type 'fx help' for effect names and parameters.");
-                    continue;
-                }
-
-                let Ok(idx) = parts[1].parse::<usize>() else {
-                    println!("{RED}Invalid slot index.{RESET}");
-                    continue;
-                };
-                let action = parts[2].to_lowercase();
-                let p3 = parts.get(3).map(|s| s.to_string());
-                let p4 = parts.get(4).map(|s| s.to_string());
-                let p5 = parts.get(5).map(|s| s.to_string());
-                let p6 = parts.get(6).map(|s| s.to_string());
-
-                match state.with_engine(|eng| {
-                    let Some(slot) = eng.channels.get(idx) else {
-                        println!("{RED}Slot index out of range.{RESET}");
-                        return;
-                    };
-
-                    let sr = {
-                        let raw = slot.sample_rate.load(Ordering::Relaxed) as f32;
-                        if raw > 1.0 { raw } else { 44100.0 }
-                    };
-
-                    match action.as_str() {
-                        "list" => {
-                            let names = slot.strip.get_effect_names();
-                            if names.is_empty() {
-                                println!("Slot [{idx}] has no effects.");
-                            } else {
-                                println!("{BOLD}Slot [{idx}] Effects:{RESET}");
-                                for n in names {
-                                    println!("  {n}");
-                                }
-                            }
-                        }
-                        "clear" => {
-                            slot.strip.clear_effects();
-                            println!("Cleared effects on slot [{idx}].");
-                        }
-                        "remove" => {
-                            let Some(Ok(fx_idx)) = p3.as_deref().map(|s| s.parse::<usize>()) else {
-                                println!("Usage: fx <slot> remove <effect_index>");
-                                return;
-                            };
-                            if slot.strip.remove_effect(fx_idx) {
-                                println!("Removed effect [{fx_idx}] from slot [{idx}].");
-                            } else {
-                                println!("{RED}Effect index [{fx_idx}] out of range.{RESET}");
-                            }
-                        }
-                        "add" => {
-                            let Some(fx_type) = p3.map(|s| s.to_lowercase()) else {
-                                println!("Usage: fx <slot> add <effect_name> [params...]");
-                                return;
-                            };
-                            match fx_type.as_str() {
-                                "gain" => {
-                                    let v = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(1.0);
-                                    slot.strip.add_effect(GainEffect::new(v));
-                                    println!("{GREEN}+ Gain ({v:.2}) -> slot [{idx}]{RESET}");
-                                }
-                                "limiter" => {
-                                    let v = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.95);
-                                    slot.strip.add_effect(LimiterEffect::new(v));
-                                    println!("{GREEN}+ Limiter ({v:.2}) -> slot [{idx}]{RESET}");
-                                }
-                                "gate" => {
-                                    let th = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.02);
-                                    let rel = p5.as_deref().and_then(|s| s.parse().ok()).unwrap_or(80.0);
-                                    slot.strip.add_effect(NoiseGateEffect::with_sample_rate(th, rel, sr));
-                                    println!("{GREEN}+ NoiseGate (th={th:.3}, rel={rel:.0}ms, {sr:.0}Hz) -> slot [{idx}]{RESET}");
-                                }
-                                "lowpass" => {
-                                    let c = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.5);
-                                    slot.strip.add_effect(LowPassFilter::new(c));
-                                    println!("{GREEN}+ LowPass ({c:.2}) -> slot [{idx}]{RESET}");
-                                }
-                                "highpass" => {
-                                    let c = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.5);
-                                    slot.strip.add_effect(HighPassFilter::new(c));
-                                    println!("{GREEN}+ HighPass ({c:.2}) -> slot [{idx}]{RESET}");
-                                }
-                                "delay" => {
-                                    let ms = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(250.0);
-                                    let fb = p5.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.4);
-                                    let mix = p6.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.3);
-                                    slot.strip.add_effect(DelayEffect::with_sample_rate(ms, fb, mix, sr));
-                                    println!("{GREEN}+ Delay ({ms:.0}ms, fb={fb:.2}, mix={mix:.2}) -> slot [{idx}]{RESET}");
-                                }
-                                "chorus" => {
-                                    let rate = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(1.2);
-                                    let depth = p5.as_deref().and_then(|s| s.parse().ok()).unwrap_or(4.0);
-                                    let mix = p6.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.35);
-                                    slot.strip.add_effect(ChorusEffect::with_sample_rate(rate, depth, mix, sr));
-                                    println!("{GREEN}+ Chorus ({rate:.1}Hz, {depth:.1}ms, mix={mix:.2}) -> slot [{idx}]{RESET}");
-                                }
-                                "varispeed" => {
-                                    let spd = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(1.0);
-                                    slot.strip.add_effect(VarispeedEffect::new(spd));
-                                    println!("{GREEN}+ Varispeed ({spd:.2}) -> slot [{idx}]{RESET}");
-                                }
-                                "ringmod" => {
-                                    let freq = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(40.0);
-                                    slot.strip.add_effect(RingModulator::with_sample_rate(freq, sr));
-                                    println!("{GREEN}+ RingMod ({freq:.1}Hz) -> slot [{idx}]{RESET}");
-                                }
-                                "bitcrusher" => {
-                                    let bits = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(8);
-                                    let ds = p5.as_deref().and_then(|s| s.parse().ok()).unwrap_or(2);
-                                    slot.strip.add_effect(BitcrusherEffect::new(bits, ds));
-                                    println!("{GREEN}+ Bitcrusher ({bits}b, ds={ds}) -> slot [{idx}]{RESET}");
-                                }
-                                "tremolo" => {
-                                    let rate = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(4.0);
-                                    let depth = p5.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0.7);
-                                    slot.strip.add_effect(TremoloEffect::with_sample_rate(rate, depth, sr));
-                                    println!("{GREEN}+ Tremolo ({rate:.1}Hz, depth={depth:.2}) -> slot [{idx}]{RESET}");
-                                }
-                                "distortion" => {
-                                    let drv = p4.as_deref().and_then(|s| s.parse().ok()).unwrap_or(5.0);
-                                    slot.strip.add_effect(DistortionEffect::new(drv));
-                                    println!("{GREEN}+ Distortion ({drv:.1}) -> slot [{idx}]{RESET}");
-                                }
-                                _ => println!("{RED}Unknown effect '{fx_type}'.{RESET}"),
-                            }
-                        }
-                        _ => println!("{RED}Unknown fx action. Use list, clear, remove, or add.{RESET}"),
-                    }
-                }) {
-                    Some(()) => {}
-                    None => println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}"),
-                }
-            }
-
-            "presets" => {
-                let subcmd = parts.get(1).map(|s| s.to_ascii_lowercase());
-                match subcmd.as_deref() {
-                    None => {
-                        println!("Usage: presets <list|help>");
-                    }
-                    Some("help") => {
-                        print_presets_help();
-                    }
-                    Some("list") => match list_saved_configs() {
-                        Ok(items) if items.is_empty() => println!("No saved presets found."),
-                        Ok(items) => {
-                            println!("\n{BOLD}--- Saved Presets ---{RESET}");
-                            for p in items {
-                                println!(
-                                    "  {BOLD}{}{RESET} ({}) — {} ch",
-                                    p.config_name, p.file_name, p.channel_count
-                                );
-                            }
-                            println!();
-                        }
-                        Err(e) => eprintln!("{RED}Failed to list presets: {e}{RESET}"),
-                    },
-                    Some(other) => {
-                        println!("{RED}Unknown presets subcommand '{other}'.{RESET}");
-                        println!("Usage: presets <list|help>");
-                    }
-                }
-            }
-
-            "save" => {
-                if parts.len() < 2 {
-                    println!("Usage: save <preset_name>");
-                    continue;
-                }
-                let name = parts[1..].join(" ");
-                let cfg_opt = state.with_engine(|eng| eng.to_config(name.clone()));
-                let Some(cfg) = cfg_opt else {
-                    println!("{YELLOW}Engine is not running. Run 'engine start' first.{RESET}");
-                    continue;
-                };
-                let path = audio_core::app_config_path(&format!("{name}.json"));
-                match save_config(&path, &cfg) {
-                    Ok(_) => println!("{GREEN}Saved preset '{name}' to {}{RESET}", path.display()),
-                    Err(e) => eprintln!("{RED}Failed to save preset: {e}{RESET}"),
-                }
-            }
-
-            "load" => {
-                if parts.len() < 2 {
-                    println!("Usage: load <preset_name>");
-                    continue;
-                }
-                let name = parts[1..].join(" ");
-                let path = audio_core::app_config_path(&format!("{name}.json"));
-                match load_config(&path) {
-                    Ok(cfg) => match AudioEngine::start_from_config(&cfg) {
-                        Ok(new_engine) => {
-                            state.set_engine(new_engine);
-                            println!("{GREEN}Loaded preset '{name}'.{RESET}");
-                        }
-                        Err(e) => eprintln!("{RED}Failed to apply preset '{name}': {e}{RESET}"),
-                    },
-                    Err(e) => eprintln!("{RED}Failed to load preset: {e}{RESET}"),
-                }
-            }
-
-            _ => println!("Unknown command '{cmd}'. Type {BOLD}help{RESET} for commands."),
+        if let Err(message) = cli.run(&command, args) {
+            println!("{RED}{message}{RESET}");
         }
     }
 
     println!("\nStopping audio engine...");
-    state.stop_engine();
+    // Streams must be closed before the virtual devices are hidden.
+    cli.stop_engine();
+    if disable_devices {
+        println!("Disabling virtual audio devices...");
+        if let Err(e) = set_voicemeeter_devices_enabled(false) {
+            eprintln!("{RED}Failed to disable virtual audio devices: {e}{RESET}");
+        }
+    }
     println!("{GREEN}Shutdown complete.{RESET}");
+    Ok(())
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// Device named on the command line, or picked from a menu. `None` means cancelled.
+fn choose_device(
+    args: &[&str],
+    prompt: &str,
+    direction: DeviceDirection,
+    allow_none: bool,
+    filter: fn(&str) -> bool,
+) -> Result<Option<String>, String> {
+    if args.is_empty() {
+        return select_device_interactive(prompt, direction, allow_none, Some(filter))
+            .map_err(|e| format!("Device selection failed: {e}"));
+    }
+    // Resolve against every device, so the CABLE check sees the real name.
+    let names = list_device_names(direction, None::<fn(&str) -> bool>);
+    args::device(&names, &args.join(" ")).map(Some)
+}
+
+/// Refuses devices that carry Ferrite's own output.
+fn check_capture_device(device: &str) -> CommandResult {
+    if is_cable_device(device) {
+        return Err(format!(
+            "'{device}' carries Ferrite's own output, so capturing it would feed back. Use a Voicemeeter device instead."
+        ));
+    }
+    Ok(())
+}
+
+impl Cli {
+    fn run(&mut self, command: &str, args: &[&str]) -> CommandResult {
+        match command {
+            "help" => print_help(),
+            "volume-mixer" => {
+                open_win11_volume_mixer();
+                println!("Opening the Windows Volume Mixer. Set an app's output to a Voicemeeter device (e.g. Voicemeeter In 1), then run 'start <slot>' and pick the same device.");
+            }
+            "engine" => return self.engine_command(args),
+            "list" => return self.list(),
+            "meters" => return self.meters(args),
+            "mic" => return self.mic(args),
+            "monitor" => return self.monitor(args),
+            "start" => return self.start(args),
+            "stop" => return self.stop(args),
+            "name" => return self.name(args),
+            "vol" => return self.vol(args),
+            "pan" => return self.pan(args),
+            "mute" => return self.mute(args),
+            "enable" => return self.enable(args),
+            "route" => return self.route(args),
+            "master-vol" | "monitor-vol" => return self.bus_volume(command, args),
+            "fx" => return self.fx(args),
+            "presets" => return presets(args),
+            "save" => return self.save(args),
+            "load" => return self.load(args),
+            _ => return Err(format!("Unknown command '{command}'. Type 'help' for commands.")),
+        }
+        Ok(())
+    }
+
+    fn stop_engine(&mut self) {
+        if let Some(mut engine) = self.engine.take() {
+            engine.stop();
+        }
+    }
+
+    fn engine(&mut self) -> Result<&mut AudioEngine, String> {
+        self.engine
+            .as_mut()
+            .ok_or_else(|| "Engine is not running. Run 'engine start' first.".to_string())
+    }
+
+    /// The slot number in `args[0]` and the channel it refers to.
+    fn slot(&mut self, args: &[&str]) -> Result<(usize, &ChannelSlot), String> {
+        let engine = self.engine()?;
+        let index = args::slot(args.first().copied())?;
+        let last = engine.channels.len() - 1;
+        match engine.channels.get(index) {
+            Some(slot) => Ok((index, slot)),
+            None => Err(format!("There is no slot {index}. Slots go from 0 to {last}.")),
+        }
+    }
+
+    // --- Engine ---
+
+    fn engine_command(&mut self, args: &[&str]) -> CommandResult {
+        match args.first().map(|s| s.to_lowercase()).as_deref() {
+            Some("start") if self.engine.is_some() => println!("Engine is already running."),
+            Some("start") => return self.engine_start(),
+            Some("stop") if self.engine.is_none() => println!("Engine is already stopped."),
+            Some("stop") => {
+                self.stop_engine();
+                println!("{GREEN}Engine stopped.{RESET}");
+            }
+            Some("help") => print_help(),
+            _ => return Err("Usage: engine <start|stop>".to_string()),
+        }
+        Ok(())
+    }
+
+    fn engine_start(&mut self) -> CommandResult {
+        let io_error = |e: io::Error| format!("Setup failed: {e}");
+        println!("\n{BOLD}--- Audio Device Setup (Esc to cancel) ---{RESET}");
+
+        let Some(mic) = choose_device(&[], "Microphone", DeviceDirection::Input, true, is_non_virtual_device)? else {
+            println!("Cancelled.");
+            return Ok(());
+        };
+        let Some(monitor) = choose_device(&[], "Monitor / headphones", DeviceDirection::Output, false, is_non_virtual_device)? else {
+            println!("Cancelled.");
+            return Ok(());
+        };
+        let Some(aux_channels) = select_aux_channel_count().map_err(io_error)? else {
+            println!("Cancelled.");
+            return Ok(());
+        };
+
+        let engine = AudioEngine::start(&mic, "CABLE Input", &monitor, aux_channels)
+            .map_err(|e| format!("Failed to start audio engine: {e}"))?;
+        self.engine = Some(engine);
+        println!("{GREEN}🚀 Audio engine active.{RESET}");
+        if aux_channels > 0 {
+            println!("Next: 'volume-mixer' to route an app, then 'start 1' to capture it.");
+        }
+        Ok(())
+    }
+
+    fn list(&mut self) -> CommandResult {
+        let engine = self.engine()?;
+        println!("\n{BOLD}--- Channels ---{RESET}");
+        for (i, slot) in engine.channels.iter().enumerate() {
+            let strip = &slot.strip;
+            let name = strip.name.lock().map(|n| n.to_string()).unwrap_or_default();
+            let device = slot
+                .stream
+                .as_ref()
+                .and_then(|_| slot.device_name.lock().ok()?.clone());
+            let state = if device.is_none() {
+                format!("{DIM}NO DEVICE{RESET}")
+            } else if !strip.is_enabled() {
+                format!("{DIM}OFF{RESET}")
+            } else if strip.muted.load(Ordering::Relaxed) {
+                format!("{YELLOW}MUTED{RESET}")
+            } else {
+                format!("{GREEN}LIVE{RESET}")
+            };
+            let sends = match (
+                strip.send_to_master.load(Ordering::Relaxed),
+                strip.send_to_monitor.load(Ordering::Relaxed),
+            ) {
+                (true, true) => "master + monitor",
+                (true, false) => "master",
+                (false, true) => "monitor",
+                (false, false) => "nowhere",
+            };
+
+            println!("  [{i}] {BOLD}{name}{RESET}  {state}");
+            if let Some(device) = device {
+                println!("      {DIM}device{RESET} {device}");
+            }
+            println!(
+                "      {DIM}vol{RESET} {:.2}  {DIM}pan{RESET} {:+.2}  {DIM}fx{RESET} {}  {DIM}to{RESET} {sends}",
+                strip.volume.load(Ordering::Relaxed),
+                strip.get_pan(),
+                strip.effect_count(),
+            );
+        }
+        println!(
+            "\n  Master {BOLD}{:.2}{RESET}   Monitor {BOLD}{:.2}{RESET}\n",
+            engine.master_volume.load(Ordering::Relaxed),
+            engine.monitor_volume.load(Ordering::Relaxed)
+        );
+        Ok(())
+    }
+
+    fn meters(&mut self, args: &[&str]) -> CommandResult {
+        let engine = self.engine()?;
+        let interval = match args.first() {
+            Some(ms) => args::number("Update interval (ms)", ms, 25.0, 1000.0)? as u64,
+            None => 80,
+        };
+        run_live_meters(engine, interval).map_err(|e| format!("Live meter error: {e}"))
+    }
+
+    fn mic(&mut self, args: &[&str]) -> CommandResult {
+        let engine = self.engine()?;
+        let picked = choose_device(args, "Microphone", DeviceDirection::Input, false, is_non_virtual_device)?;
+        let Some(device) = picked else { return Ok(()) };
+        check_capture_device(&device)?;
+        engine
+            .start_channel(0, &device)
+            .map_err(|e| format!("Failed to switch mic: {e}"))?;
+        println!("{GREEN}Microphone -> {device}{RESET}");
+        Ok(())
+    }
+
+    fn monitor(&mut self, args: &[&str]) -> CommandResult {
+        let engine = self.engine()?;
+        let picked = choose_device(args, "Monitor / headphones", DeviceDirection::Output, false, is_non_virtual_device)?;
+        let Some(device) = picked else { return Ok(()) };
+        engine
+            .switch_monitor_device(&device)
+            .map_err(|e| format!("Failed to switch monitor device: {e}"))?;
+        println!("{GREEN}Monitor -> {device}{RESET}");
+        Ok(())
+    }
+
+    // --- Channels ---
+
+    fn start(&mut self, args: &[&str]) -> CommandResult {
+        if args.is_empty() {
+            return Err("Usage: start <slot> [device]. To start the engine, use 'engine start'.".to_string());
+        }
+        let (index, _) = self.slot(args)?;
+        if index == 0 {
+            return Err("Slot 0 is the microphone. Use 'mic' to change it.".to_string());
+        }
+        let prompt = format!("Device to capture on slot {index}");
+        let picked = choose_device(&args[1..], &prompt, DeviceDirection::Output, false, |name| !is_cable_device(name))?;
+        let Some(device) = picked else { return Ok(()) };
+        check_capture_device(&device)?;
+        self.engine()?
+            .start_channel(index, &device)
+            .map_err(|e| format!("Failed to start slot {index}: {e}"))?;
+        println!("{GREEN}Slot {index} -> {device}{RESET}");
+        Ok(())
+    }
+
+    fn stop(&mut self, args: &[&str]) -> CommandResult {
+        if args.is_empty() {
+            return Err("Usage: stop <slot>. To stop the engine, use 'engine stop'.".to_string());
+        }
+        let (index, _) = self.slot(args)?;
+        self.engine()?
+            .stop_channel(index, true)
+            .map_err(|e| format!("Failed to stop slot {index}: {e}"))?;
+        println!("Slot {index} stopped.");
+        Ok(())
+    }
+
+    fn name(&mut self, args: &[&str]) -> CommandResult {
+        let (index, slot) = self.slot(args)?;
+        let name = args[1..].join(" ");
+        if name.is_empty() {
+            return Err("Usage: name <slot> <name>".to_string());
+        }
+        *slot.strip.name.lock().unwrap_or_else(|e| e.into_inner()) = Arc::from(name.as_str());
+        println!("Slot {index} name -> {name}");
+        Ok(())
+    }
+
+    fn vol(&mut self, args: &[&str]) -> CommandResult {
+        let (index, slot) = self.slot(args)?;
+        let value = args.get(1).ok_or("Usage: vol <slot> <0-2>")?;
+        let volume = args::number("Volume", value, 0.0, 2.0)?;
+        slot.strip.set_volume(volume);
+        println!("Slot {index} volume -> {volume:.2}");
+        Ok(())
+    }
+
+    fn pan(&mut self, args: &[&str]) -> CommandResult {
+        let (index, slot) = self.slot(args)?;
+        let value = args.get(1).ok_or("Usage: pan <slot> <-1 to 1>")?;
+        let pan = args::number("Pan", value, -1.0, 1.0)?;
+        slot.strip.set_pan(pan);
+        println!("Slot {index} pan -> {pan:+.2}");
+        Ok(())
+    }
+
+    fn mute(&mut self, args: &[&str]) -> CommandResult {
+        let (index, slot) = self.slot(args)?;
+        let muted = args::switch(args.get(1).copied(), slot.strip.muted.load(Ordering::Relaxed))?;
+        slot.strip.set_muted(muted);
+        println!("Slot {index} mute -> {}", on_off(muted));
+        Ok(())
+    }
+
+    fn enable(&mut self, args: &[&str]) -> CommandResult {
+        let (index, slot) = self.slot(args)?;
+        let enabled = args::switch(args.get(1).copied(), slot.strip.is_enabled())?;
+        slot.strip.set_enabled(enabled);
+        println!("Slot {index} enabled -> {}", on_off(enabled));
+        Ok(())
+    }
+
+    fn route(&mut self, args: &[&str]) -> CommandResult {
+        let (index, slot) = self.slot(args)?;
+        let strip = &slot.strip;
+        let target = args.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
+        let value = args.get(2).copied();
+        let on = match target.as_str() {
+            "master" => {
+                let on = args::switch(value, strip.send_to_master.load(Ordering::Relaxed))?;
+                strip.set_send_to_master(on);
+                on
+            }
+            "monitor" => {
+                let on = args::switch(value, strip.send_to_monitor.load(Ordering::Relaxed))?;
+                strip.set_send_to_monitor(on);
+                on
+            }
+            _ => return Err("Usage: route <slot> <master|monitor> [on|off]".to_string()),
+        };
+        println!("Slot {index} to {target} -> {}", on_off(on));
+        Ok(())
+    }
+
+    fn bus_volume(&mut self, command: &str, args: &[&str]) -> CommandResult {
+        let engine = self.engine()?;
+        let value = args.first().ok_or_else(|| format!("Usage: {command} <0-2>"))?;
+        let volume = args::number("Volume", value, 0.0, 2.0)?;
+        let (label, bus) = if command == "master-vol" {
+            ("Master", &engine.master_volume)
+        } else {
+            ("Monitor", &engine.monitor_volume)
+        };
+        bus.store(volume, Ordering::Relaxed);
+        println!("{label} volume -> {volume:.2}");
+        Ok(())
+    }
+
+    // --- Effects ---
+
+    fn fx(&mut self, args: &[&str]) -> CommandResult {
+        if args.first().is_some_and(|a| a.eq_ignore_ascii_case("help")) {
+            print_effects_help();
+            return Ok(());
+        }
+        if args.is_empty() {
+            return Err("Usage: fx <slot> <list|add|set|remove|clear>. See 'fx help'.".to_string());
+        }
+
+        let (index, slot) = self.slot(args)?;
+        let strip = &slot.strip;
+        // The effect at the number given in args[2], with its current settings.
+        let effect_at = |usage: &str| -> Result<(usize, &'static fx::Effect, Vec<f32>), String> {
+            let number = args.get(2).ok_or_else(|| format!("Usage: {usage}"))?;
+            let configs = strip.effect_configs();
+            let position = number
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n < configs.len())
+                .ok_or_else(|| format!("Slot {index} has no effect '{number}'. Run 'fx {index} list' to see the numbers."))?;
+            let (effect, values) = fx::from_config(&configs[position]);
+            Ok((position, effect, values))
+        };
+
+        match args.get(1).map(|s| s.to_lowercase()).as_deref() {
+            None | Some("list") => {
+                let configs = strip.effect_configs();
+                if configs.is_empty() {
+                    println!("Slot {index} has no effects.");
+                }
+                for (i, config) in configs.iter().enumerate() {
+                    let (effect, values) = fx::from_config(config);
+                    println!("  [{i}] {}", effect.describe(&values));
+                }
+            }
+            Some("add") => {
+                let name = args.get(2).ok_or("Usage: fx <slot> add <effect> [settings]. See 'fx help'.")?;
+                let effect = fx::find(name)
+                    .ok_or_else(|| format!("Unknown effect '{name}'. See 'fx help' for the list."))?;
+                let mut values = effect.defaults();
+                effect.apply_args(&mut values, &args[3..])?;
+                // The strip rebuilds it for the device's sample rate.
+                strip.add_boxed_effect(effect.config(&values).into_effect());
+                println!(
+                    "{GREEN}Slot {index} + [{}] {}{RESET}",
+                    strip.effect_count() - 1,
+                    effect.describe(&values)
+                );
+            }
+            Some("set") => {
+                let (position, effect, mut values) = effect_at("fx <slot> set <number> [settings]")?;
+                if args.len() == 3 {
+                    println!("  [{position}] {}", effect.describe(&values));
+                    println!("  {DIM}{}{RESET}", effect.usage());
+                    return Ok(());
+                }
+                effect.apply_args(&mut values, &args[3..])?;
+                strip.set_effect_config(position, &effect.config(&values));
+                println!("{GREEN}Slot {index} [{position}] {}{RESET}", effect.describe(&values));
+            }
+            Some("remove") => {
+                let (position, effect, _) = effect_at("fx <slot> remove <number>")?;
+                strip.remove_effect(position);
+                println!("Slot {index} - {}", effect.name);
+            }
+            Some("clear") => {
+                strip.clear_effects();
+                println!("Slot {index} effects cleared.");
+            }
+            Some(other) => {
+                return Err(format!("Unknown fx action '{other}'. Use list, add, set, remove or clear."));
+            }
+        }
+        Ok(())
+    }
+
+    // --- Presets ---
+
+    fn save(&mut self, args: &[&str]) -> CommandResult {
+        if args.is_empty() {
+            return Err("Usage: save <name>".to_string());
+        }
+        let engine = self.engine()?;
+        let (name, path) = config_file_path_for_name(&args.join(" ")).map_err(|e| e.to_string())?;
+        let mut config = engine.to_config(name.as_str());
+
+        // Channel colors are only known to the GUI, so keep the ones already saved.
+        if let Ok(previous) = load_config(&path) {
+            for (channel, old) in config.channels.iter_mut().zip(previous.channels) {
+                channel.color = old.color;
+            }
+        }
+        save_config(&path, &config).map_err(|e| format!("Failed to save preset: {e}"))?;
+        println!("{GREEN}Saved preset '{name}' to {}{RESET}", path.display());
+        Ok(())
+    }
+
+    fn load(&mut self, args: &[&str]) -> CommandResult {
+        if args.is_empty() {
+            return Err("Usage: load <name>. Run 'presets' to see what is saved.".to_string());
+        }
+        let (name, path) = existing_preset(args)?;
+        let config = load_config(&path).map_err(|e| format!("Failed to read preset '{name}': {e}"))?;
+        // Only replace the running engine once the new one works.
+        let engine = AudioEngine::start_from_config(&config)
+            .map_err(|e| format!("Failed to apply preset '{name}': {e}"))?;
+        self.stop_engine();
+        self.engine = Some(engine);
+        println!("{GREEN}Loaded preset '{name}'.{RESET}");
+        Ok(())
+    }
+}
+
+/// File behind the preset named in `args`, if there is one.
+fn existing_preset(args: &[&str]) -> Result<(String, std::path::PathBuf), String> {
+    let (name, path) = config_file_path_for_name(&args.join(" ")).map_err(|e| e.to_string())?;
+    if !path.is_file() {
+        return Err(format!("There is no preset '{name}'. Run 'presets' to see what is saved."));
+    }
+    Ok((name, path))
+}
+
+fn presets(args: &[&str]) -> CommandResult {
+    match args.first().map(|s| s.to_lowercase()).as_deref() {
+        None | Some("list") => {
+            let saved = list_saved_configs().map_err(|e| format!("Failed to list presets: {e}"))?;
+            if saved.is_empty() {
+                println!("No saved presets. Use 'save <name>' to create one.");
+            }
+            for preset in saved {
+                // The file name is what load and delete expect.
+                let name = preset.file_name.trim_end_matches(".json");
+                println!("  {BOLD}{name}{RESET}  {DIM}{} channels{RESET}", preset.channel_count);
+            }
+        }
+        Some("delete") if args.len() > 1 => {
+            let (name, path) = existing_preset(&args[1..])?;
+            let sure = confirm(&format!("Delete preset '{name}'?")).map_err(|e| e.to_string())?;
+            if !sure {
+                println!("Kept '{name}'.");
+                return Ok(());
+            }
+            delete_config(&path).map_err(|e| format!("Failed to delete preset: {e}"))?;
+            println!("Deleted preset '{name}'.");
+        }
+        _ => return Err("Usage: presets [list], or presets delete <name>".to_string()),
+    }
     Ok(())
 }

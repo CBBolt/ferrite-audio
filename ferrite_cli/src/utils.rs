@@ -3,29 +3,30 @@ use cpal::{
     self,
     traits::{DeviceTrait, HostTrait},
 };
-use inquire::Select;
+use inquire::{InquireError, Select};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use audio_core::{AudioEngine, MIN_AUX_CHANNELS, MAX_AUX_CHANNELS};
+use audio_core::{AudioEngine, MAX_AUX_CHANNELS, MIN_AUX_CHANNELS};
 use crate::colors::*;
 
-/// Helper to prompt the user for input with a default fallback option.
-pub fn prompt_user(prompt: &str, default: &str) -> io::Result<String> {
-    print!("{} [Default: '{}']: ", prompt, default);
+/// Reads one trimmed line. `None` means input has ended (Ctrl+Z or a finished pipe).
+pub fn read_line(prompt: &str) -> io::Result<Option<String>> {
+    print!("{prompt}");
     io::stdout().flush()?;
-    
     let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    let trimmed = input.trim();
-    
-    if trimmed.is_empty() {
-        Ok(default.to_string())
-    } else {
-        Ok(trimmed.to_string())
+    if io::stdin().read_line(&mut input)? == 0 {
+        return Ok(None);
     }
+    Ok(Some(input.trim().to_string()))
+}
+
+/// Yes / no question. Anything but "y" or "yes" is a no.
+pub fn confirm(question: &str) -> io::Result<bool> {
+    let answer = read_line(&format!("{question} (y/n): "))?.unwrap_or_default();
+    Ok(["y", "yes"].iter().any(|yes| answer.eq_ignore_ascii_case(yes)))
 }
 
 pub enum DeviceDirection {
@@ -33,12 +34,17 @@ pub enum DeviceDirection {
     Output,
 }
 
+/// CABLE devices carry Ferrite's own output, so capturing one would feed back.
+pub fn is_cable_device(dev_name: &str) -> bool {
+    dev_name.trim_start().to_lowercase().starts_with("cable")
+}
+
 pub fn is_non_virtual_device(dev_name: &str) -> bool {
     let name = dev_name.trim_start().to_lowercase();
     !name.starts_with("voicemeeter") && !name.starts_with("cable")
 }
 
-fn list_device_names<F>(direction: DeviceDirection, filter: Option<F>) -> Vec<String>
+pub fn list_device_names<F>(direction: DeviceDirection, filter: Option<F>) -> Vec<String>
 where
     F: Fn(&str) -> bool,
 {
@@ -74,73 +80,66 @@ where
     names
 }
 
+const NO_DEVICE: &str = "[None]";
+
+/// Lets the user pick a device. `Ok(None)` means they cancelled (Esc).
+/// With `allow_none`, choosing "[None]" returns an empty name.
 pub fn select_device_interactive<F>(
     prompt_label: &str,
     direction: DeviceDirection,
     allow_none: bool,
-    fallback_default: &str,
     filter: Option<F>,
-) -> Result<String, Box<dyn std::error::Error>>
+) -> io::Result<Option<String>>
 where
     F: Fn(&str) -> bool,
 {
     let mut options = list_device_names(direction, filter);
-
-    if options.is_empty() {
-        return Ok(prompt_user(prompt_label, fallback_default)?);
-    }
-
     if allow_none {
-        options.push("[None / Leave Unassigned]".to_string());
+        options.push(NO_DEVICE.to_string());
+    }
+    if options.is_empty() {
+        println!("{YELLOW}No matching devices found.{RESET}");
+        return Ok(None);
     }
 
-    match Select::new(prompt_label, options).prompt() {
-        Ok(choice) if allow_none && choice == "[None / Leave Unassigned]" => Ok(String::new()),
-        Ok(choice) => Ok(choice),
-        Err(_) => Ok(prompt_user(prompt_label, fallback_default)?),
+    match Select::new(prompt_label, options.clone()).prompt() {
+        Ok(choice) if choice == NO_DEVICE => Ok(Some(String::new())),
+        Ok(choice) => Ok(Some(choice)),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(None),
+        // No interactive menu available (e.g. redirected input): type a name instead.
+        Err(_) => {
+            println!("{prompt_label}:");
+            for option in &options {
+                println!("  {option}");
+            }
+            let typed = read_line("Device name: ")?.filter(|name| !name.is_empty());
+            Ok(typed.map(|name| if name == NO_DEVICE { String::new() } else { name }))
+        }
     }
 }
 
-pub fn select_aux_channel_count(default_count: usize) -> Result<usize, Box<dyn std::error::Error>> {
-    let clamped_default = default_count.min(MIN_AUX_CHANNELS);
+/// Lets the user pick how many aux channels to create. `Ok(None)` means cancelled.
+pub fn select_aux_channel_count() -> io::Result<Option<usize>> {
     let options: Vec<String> = (MIN_AUX_CHANNELS..=MAX_AUX_CHANNELS)
-        .map(|n| {
-            if n == 0 {
-                "0 (Main Mic only, no aux slots)".to_string()
-            } else if n == 1 {
-                "1 auxiliary channel".to_string()
-            } else {
-                format!("{n} auxiliary channels")
-            }
+        .map(|n| match n {
+            0 => "0 (microphone only)".to_string(),
+            1 => "1 aux channel".to_string(),
+            _ => format!("{n} aux channels"),
         })
         .collect();
+    let prompt = format!("Number of aux channels ({MIN_AUX_CHANNELS}-{MAX_AUX_CHANNELS})");
 
-    let starting_cursor = clamped_default;
-
-    let prompt = format!(
-        "Select number of auxiliary channels ({}-{})",
-        MIN_AUX_CHANNELS, MAX_AUX_CHANNELS
-    );
-
-    match Select::new(&prompt, options)
-        .with_starting_cursor(starting_cursor)
-        .prompt()
-    {
-        Ok(choice) => {
-            let count = choice
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(clamped_default);
-            Ok(count.min(6))
-        }
+    match Select::new(&prompt, options).raw_prompt() {
+        Ok(choice) => Ok(Some(MIN_AUX_CHANNELS + choice.index)),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Ok(None),
         Err(_) => {
-            let raw = prompt_user(
-                &prompt,
-                &clamped_default.to_string(),
-            )?;
-            let parsed = raw.trim().parse::<usize>().unwrap_or(clamped_default);
-            Ok(parsed.min(MIN_AUX_CHANNELS))
+            let typed = read_line(&format!("{prompt}: "))?;
+            let count = typed.and_then(|s| s.parse().ok());
+            if !count.is_some_and(|n| (MIN_AUX_CHANNELS..=MAX_AUX_CHANNELS).contains(&n)) {
+                println!("{RED}Enter a number from {MIN_AUX_CHANNELS} to {MAX_AUX_CHANNELS}.{RESET}");
+                return Ok(None);
+            }
+            Ok(count)
         }
     }
 }
@@ -196,7 +195,7 @@ pub fn run_live_meters(engine: &AudioEngine, interval_ms: u64) -> io::Result<()>
     while !stop_flag.load(Ordering::Relaxed) {
         if !first_frame {
             // Move cursor up to overwrite the previous meter block
-            print!("\x1b[{}A", channel_count);
+            print!("\x1b[{channel_count}A");
         }
         first_frame = false;
 
@@ -209,7 +208,7 @@ pub fn run_live_meters(engine: &AudioEngine, interval_ms: u64) -> io::Result<()>
                 .unwrap_or_else(|_| format!("Slot {i}"));
             let peak = sample_slot_peak(slot);
             // \r + clear line avoids leftover characters if widths vary
-            println!("\r\x1b[2K  [{i}] {label:<50} {}", meter_bar(peak, 24));
+            println!("\r\x1b[2K  [{i}] {label:<24} {}", meter_bar(peak, 24));
         }
         io::stdout().flush()?;
         thread::sleep(Duration::from_millis(interval_ms));

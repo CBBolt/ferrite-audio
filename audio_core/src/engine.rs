@@ -447,7 +447,10 @@ impl ChannelStrip {
     }
 
     pub fn set_volume(&self, vol: f32) {
-        self.volume.store(vol.clamp(0.0, 2.0), Ordering::Relaxed);
+        // NaN would survive clamp() and silence or corrupt the mix.
+        if vol.is_finite() {
+            self.volume.store(vol.clamp(0.0, 2.0), Ordering::Relaxed);
+        }
     }
 
     pub fn set_muted(&self, mute: bool) {
@@ -810,13 +813,14 @@ impl AudioEngine {
         // --- SLOT 0: Main Microphone ---
         channels.push(Self::create_channel_slot(
             &host,
+            "Microphone",
             mic_device_name,
             mic_device_name.is_some(),
         )?);
 
         // --- SLOTS 1..=aux_channels: Auxiliary Channels ---
-        for _ in 1..=aux_channels {
-            channels.push(Self::create_channel_slot(&host, None, false)?);
+        for i in 1..=aux_channels {
+            channels.push(Self::create_channel_slot(&host, &format!("Aux {i}"), None, false)?);
         }
 
         let master_feeds: Vec<OutputFeed> = channels
@@ -977,13 +981,10 @@ impl AudioEngine {
 
     fn create_channel_slot(
         host: &cpal::Host,
+        channel_name: &str,
         device_name: Option<&str>,
         enabled: bool,
     ) -> Result<ChannelSlot, anyhow::Error> {
-        let channel_name: Arc<str> = device_name
-            .map(Arc::from)
-            .unwrap_or_else(|| Arc::from("Unassigned Channel"));
-
         let mut slot = ChannelSlot {
             stream: None,
             strip: Arc::new(ChannelStrip::new(channel_name, 1.0, enabled)),
@@ -1063,11 +1064,8 @@ impl AudioEngine {
         let (sample_format, stream_config): (SampleFormat, cpal::StreamConfig) =
             match device.default_input_config() {
                 Ok(config) => (config.sample_format(), config.into()),
-                Err(e) => {
-                    println!(
-                        "   Default input config failed ({}), trying output config fallback...",
-                        e
-                    );
+                Err(_) => {
+                    // Normal for playback devices, which are captured via loopback.
                     let config = device.default_output_config().map_err(|err| {
                         anyhow::anyhow!(
                             "Device '{}' does not support valid audio configurations: {}",
@@ -1181,7 +1179,6 @@ impl AudioEngine {
         slot.strip.set_enabled(true);
 
         *lock(&slot.device_name) = Some(device_name.to_string());
-        *lock(&slot.strip.name) = Arc::from(device_name);
 
         Ok(())
     }

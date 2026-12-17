@@ -1,4 +1,5 @@
 use crate::theme::app_theme;
+use super::icons::paint_icon;
 
 pub fn load_icon(png_bytes: &[u8]) -> egui::IconData {
     let img = image::load_from_memory(png_bytes)
@@ -64,7 +65,7 @@ pub fn render_popout<R>(
             let frame_response = egui::Frame::default()
                 .fill(theme.card_fill) // Zinc 900
                 .rounding(8.0)
-                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(63, 63, 70))) // Zinc 700
+                .stroke(egui::Stroke::new(1.0_f32, theme.border))
                 .inner_margin(8.0)
                 .shadow(egui::Shadow {
                     offset: egui::vec2(0.0, 4.0),
@@ -178,15 +179,7 @@ pub fn icon_button(
         let center_x = rect.left() + margin.left as f32 + avail_w * 0.5;
         let center_y = rect.top() + margin.top as f32 + avail_h * 0.5;
 
-        let configured_image = image
-            .max_size(egui::vec2(icon_size, icon_size))
-            .tint(tint_color);
-
-        let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(center_x, center_y),
-            egui::vec2(icon_size, icon_size),
-        );
-        configured_image.paint_at(ui, icon_rect);
+        paint_icon(ui, image, egui::pos2(center_x, center_y), icon_size, tint_color);
     }
 
     // Set cursor icon on hover
@@ -286,15 +279,7 @@ pub fn icon_toggle_button(
         let center_x = rect.left() + margin.left as f32 + avail_w * 0.5;
         let center_y = rect.top() + margin.top as f32 + avail_h * 0.5;
 
-        let configured_image = current_image
-            .max_size(egui::vec2(icon_size, icon_size))
-            .tint(icon_tint);
-
-        let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(center_x, center_y),
-            egui::vec2(icon_size, icon_size),
-        );
-        configured_image.paint_at(ui, icon_rect);
+        paint_icon(ui, current_image, egui::pos2(center_x, center_y), icon_size, icon_tint);
     }
 
     if is_hovered {
@@ -304,32 +289,157 @@ pub fn icon_toggle_button(
     response
 }
 
-pub fn mic_cable_notice_frame(ui: &mut egui::Ui, accent: egui::Color32) {
+/// Plain-text reminder of the one setting other apps need. Deliberately not
+/// framed, so it does not look clickable.
+pub fn mic_cable_hint(ui: &mut egui::Ui) {
     let theme = app_theme(ui.ctx());
+    ui.label(
+        egui::RichText::new("In other apps, set mic to: CABLE Output")
+            .size(12.0)
+            .italics()
+            .color(theme.text_muted),
+    )
+    .on_hover_text("Choose CABLE Output as the microphone in Discord, Zoom, OBS, etc. to send them the Ferrite mix.");
+}
 
-    let response = egui::Frame::default()
-        .fill(theme.card_fill)
+
+/// Black or white, whichever is readable on `bg` (accent colors are user-chosen).
+pub fn contrast_text(bg: egui::Color32) -> egui::Color32 {
+    let luma = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+    if luma > 160.0 {
+        egui::Color32::from_rgb(24, 24, 27)
+    } else {
+        egui::Color32::WHITE
+    }
+}
+
+/// Button with a small icon and a text label. `fill` makes it a prominent, filled button.
+pub fn icon_text_button(
+    ui: &mut egui::Ui,
+    image: egui::Image<'_>,
+    label: &str,
+    fill: Option<egui::Color32>,
+) -> egui::Response {
+    let theme = app_theme(ui.ctx());
+    let text_color = fill.map_or(theme.text_primary, contrast_text);
+    let image = image
+        .fit_to_exact_size(egui::vec2(14.0, 14.0))
+        .tint(text_color);
+
+    ui.add(
+        egui::Button::image_and_text(
+            image,
+            egui::RichText::new(label).size(12.5).color(text_color),
+        )
+        .fill(fill.unwrap_or(egui::Color32::TRANSPARENT))
+        .stroke(egui::Stroke::new(1.0_f32, fill.unwrap_or(theme.border)))
         .rounding(6.0)
-        .stroke(egui::Stroke::new(1.5_f32, accent))
-        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+        .min_size(egui::vec2(0.0, 24.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
 
-                ui.label(
-                    egui::RichText::new("Mic  >  Cable Output")
-                        .size(12.0)
-                        .color(accent)
-                        .strong(),
-                );
+/// Labeled on/off button: filled with `accent` while on, outlined while off.
+pub fn toggle_pill(
+    ui: &mut egui::Ui,
+    active: &mut bool,
+    image: egui::Image<'_>,
+    label: &str,
+    accent: egui::Color32,
+    size: egui::Vec2,
+) -> egui::Response {
+    let theme = app_theme(ui.ctx());
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *active = !*active;
+        response.mark_changed();
+    }
 
-                let mic_icon = egui::Image::new(egui::include_image!("../../assets/microphone.svg"))
-                    .tint(accent)
-                    .max_size(egui::vec2(14.0, 14.0));
-                ui.add(mic_icon);
-            });
-        })
-        .response;
+    let (fill, fg) = if *active {
+        (accent, contrast_text(accent))
+    } else if response.hovered() {
+        (theme.row_hover_fill, theme.text_primary)
+    } else {
+        (egui::Color32::TRANSPARENT, theme.text_muted)
+    };
+    let stroke_color = if response.hovered() {
+        theme.text_primary
+    } else if *active {
+        accent
+    } else {
+        theme.border
+    };
+    ui.painter()
+        .rect(rect, 6.0, fill, egui::Stroke::new(1.0_f32, stroke_color));
 
-    response.on_hover_text("Set your app/system mic input to Cable Output to use the Audio Mixer.");
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), egui::FontId::proportional(11.5), fg);
+    let icon = 13.0;
+    let gap = 5.0;
+    let left = rect.center().x - (icon + gap + galley.size().x) * 0.5;
+    paint_icon(ui, image, egui::pos2(left + icon * 0.5, rect.center().y), icon, fg);
+    ui.painter().galley(
+        egui::pos2(left + icon + gap, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Full-width clickable list row with left-aligned text, used by the popup menus.
+pub fn menu_row(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let theme = app_theme(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 26.0),
+        egui::Sense::click(),
+    );
+
+    let (fill, text) = if response.hovered() {
+        (theme.row_hover_fill, theme.text_primary)
+    } else if selected {
+        (theme.row_selected_fill, theme.text_primary)
+    } else {
+        (egui::Color32::TRANSPARENT, theme.text_muted)
+    };
+    ui.painter().rect_filled(rect, 6.0, fill);
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .text(
+            rect.left_center() + egui::vec2(10.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.0),
+            text,
+        );
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Right-aligned Cancel / confirm buttons for the bottom of a dialog.
+/// Returns (confirmed, cancelled).
+pub fn dialog_buttons(ui: &mut egui::Ui, confirm: &str, accent: egui::Color32) -> (bool, bool) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 30.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let size = egui::vec2(84.0, 28.0);
+            let confirmed = ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(confirm).strong().color(contrast_text(accent)),
+                    )
+                    .fill(accent)
+                    .rounding(6.0)
+                    .min_size(size),
+                )
+                .clicked();
+            let cancelled = ui
+                .add(egui::Button::new("Cancel").rounding(6.0).min_size(size))
+                .clicked();
+            (confirmed, cancelled)
+        },
+    )
+    .inner
 }

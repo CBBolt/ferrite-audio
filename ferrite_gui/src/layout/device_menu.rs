@@ -252,7 +252,7 @@ fn render_status_frame(
 
     egui::Frame::default()
         .fill(ui.visuals().faint_bg_color)
-        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(65, 68, 76)))
+        .stroke(egui::Stroke::new(1.0_f32, crate::theme::app_theme(ui.ctx()).border))
         .rounding(6.0)
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {
@@ -287,7 +287,7 @@ fn render_inline_prompt(
 
     egui::Frame::default()
         .fill(ui.visuals().faint_bg_color)
-        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(65, 68, 76)))
+        .stroke(egui::Stroke::new(1.0_f32, crate::theme::app_theme(ui.ctx()).border))
         .rounding(6.0)
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {

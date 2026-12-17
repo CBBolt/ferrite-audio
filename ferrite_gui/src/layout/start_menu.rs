@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use audio_core::{list_saved_configs, delete_config, MAX_AUX_CHANNELS};
+use audio_core::{list_saved_configs, ConfigSummary, delete_config, MAX_AUX_CHANNELS};
 use crate::ui::{config_card_ui, ConfigCardOutcome, framed_slider, SliderStyle, vertical_line};
 use crate::theme::app_theme;
 use crate::config::UiSettings;
@@ -10,6 +10,26 @@ pub enum StartMenuAction {
     LoadConfig(PathBuf),
     NewConfig,
     DeletedConfig(PathBuf),
+}
+
+/// Saved configs plus the egui time they were read at.
+type ConfigCache = (f64, Vec<ConfigSummary>);
+
+fn config_cache_id() -> egui::Id {
+    egui::Id::new("saved_configs_cache")
+}
+
+/// Reads the saved configs at most once a second instead of on every frame.
+fn cached_configs(ui: &egui::Ui) -> Result<Vec<ConfigSummary>, String> {
+    let now = ui.input(|i| i.time);
+    if let Some((read_at, configs)) = ui.data(|d| d.get_temp::<ConfigCache>(config_cache_id())) {
+        if now - read_at < 1.0 {
+            return Ok(configs);
+        }
+    }
+    let configs = list_saved_configs().map_err(|e| e.to_string())?;
+    ui.data_mut(|d| d.insert_temp(config_cache_id(), (now, configs.clone())));
+    Ok(configs)
 }
 
 pub fn render_start_menu(
@@ -41,7 +61,7 @@ pub fn render_start_menu(
                     // 1. Left: New Session card
                     egui::Frame::default()
                         .fill(ui.visuals().faint_bg_color)
-                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(65, 68, 76)))
+                        .stroke(egui::Stroke::new(1.0_f32, theme.border))
                         .rounding(6.0)
                         .inner_margin(egui::Margin::same(12.0))
                         .show(ui, |ui| {
@@ -55,6 +75,7 @@ pub fn render_start_menu(
                                 let style = SliderStyle {
                                     accent,
                                     frame_fill: theme.card_fill,
+                                    frame_stroke: egui::Stroke::new(1.0_f32, theme.border),
                                     ..Default::default()
                                 };
 
@@ -127,17 +148,17 @@ pub fn render_start_menu(
                             });
                         });
 
-                    ui.add_space(50.0);
+                    ui.add_space(12.0);
 
                     let help_btn = egui::Button::new(
                         egui::RichText::new("Start Here / Help")
-                            .strong()
-                            .color(egui::Color32::WHITE),
+                            .color(theme.text_primary),
                     )
-                    .fill(accent)
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::new(1.0_f32, theme.border))
                     .rounding(6.0);
 
-                    if ui.add_sized(egui::vec2(session_card_width + 24.0, 40.0), help_btn).clicked() {
+                    if ui.add_sized(egui::vec2(session_card_width + 24.0, 32.0), help_btn).clicked() {
                         *show_help = true;
                     }
 
@@ -152,7 +173,7 @@ pub fn render_start_menu(
 
                     ui.set_max_width(ui.available_width());
 
-                    match list_saved_configs() {
+                    match cached_configs(ui) {
                         Ok(configs) if configs.is_empty() => {
                             ui.weak("No saved configs found.");
                         }
@@ -180,6 +201,7 @@ pub fn render_start_menu(
                                                             action = Some(StartMenuAction::LoadConfig(path));
                                                         }
                                                         ConfigCardOutcome::DeletedConfig(path) => {
+                                                            ui.data_mut(|d| d.remove::<ConfigCache>(config_cache_id()));
                                                             action = Some(StartMenuAction::DeletedConfig(path));
                                                         }
                                                         ConfigCardOutcome::DeleteError(msg) => {
